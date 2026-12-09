@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0c1222;
+  --surface: #151d33;
+  --surface-2: #1e2942;
+  --accent: #22c55e;
+  --accent-dim: #16a34a;
+  --cricket: #f59e0b;
+  --football: #3b82f6;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  min-height: 100dvh;
+}
+
+.tap-target {
+  @apply min-h-12 min-w-12 flex items-center justify-center rounded-xl font-semibold active:scale-[0.98] transition-transform;
+}
+
+.card {
+  @apply rounded-2xl border border-white/10 bg-[var(--surface)] p-4;
+}

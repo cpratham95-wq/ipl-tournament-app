@@ -1,0 +1,128 @@
+# Tournament Hub
+
+Mobile-first web app for a multi-week **cricket + football** tournament: live scoring, batting/bowling cards, goals/assists, standings, and shareable links.
+
+## Stack
+
+- **Next.js 15** (App Router)
+- **Supabase** (Postgres + Realtime)
+- Deploy on **Vercel** (or Netlify / Cloudflare Pages)
+
+## Setup
+
+### 1. Supabase
+
+1. Create a project at [supabase.com](https://supabase.com).
+2. Open **SQL Editor** and paste the contents of `supabase/schema-idempotent.sql`, then run it.  
+   (Use this file if you already tried `schema.sql` and see errors like `type "sport_type" already exists`.)
+3. Copy **Project URL** and **anon public** key from **Settings → API**.
+
+### 2. Environment
+
+```bash
+cp .env.example .env.local
+```
+
+Edit `.env.local`:
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `SCORER_PIN` — only people with this PIN can open scoring / team setup
+
+### 3. Run locally
+
+```bash
+npm install
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000).
+
+## Usage flow
+
+1. **Teams** (`/setup`, scorer PIN) — create season, teams, players (paste bulk names supported).
+2. **Matches** (`/matches`, scorer PIN) — add weekly cricket/football fixtures.
+3. **Score** (`/scorer` or match page) — unlock with PIN, confirm **squads** (absent players toggled off), then log live.
+4. **Home** (`/`) — public standings + live matches; share this URL with everyone.
+
+### Cricket scoring
+
+- Start innings → pick striker, non-striker, bowler from today’s squad.
+- Tap **+0…+6**, **Wicket**, **Wide +1**, **Swap**, **Change bowler**.
+- Batting and bowling tables update in Supabase (spectators see changes on refresh/realtime).
+- **End innings** twice, then the app marks the match complete and updates the points table.
+
+### Football scoring
+
+- Pick scoring team → **Goal** → scorer → optional assist.
+- **Undo last** / **End match** sets winner from goals.
+
+## Deploy (Vercel)
+
+### One-time
+
+1. **Git** (from `D:\Projects\IPL`):
+   ```bash
+   git init
+   git add .
+   git commit -m "Tournament app"
+   ```
+   Create an empty repo on GitHub, then:
+   ```bash
+   git remote add origin https://github.com/YOUR_USER/YOUR_REPO.git
+   git branch -M main
+   git push -u origin main
+   ```
+   (Do not commit `.env.local` — it is gitignored.)
+
+2. **Vercel**: [vercel.com](https://vercel.com) → **Add New** → **Project** → import your GitHub repo.
+   - Framework: **Next.js** (auto-detected)
+   - Root directory: `.`
+   - Deploy once with defaults (it will fail or show “not configured” until env is set).
+
+3. **Environment variables** (Project → **Settings** → **Environment Variables**). Add for **Production**, **Preview**, and **Development**:
+
+   | Name | Value |
+   |------|--------|
+   | `NEXT_PUBLIC_SUPABASE_URL` | Same as local |
+   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Same as local |
+   | `SCORER_PIN` | Your secret PIN (not `1234` in prod) |
+
+4. **Redeploy**: **Deployments** → ⋯ on latest → **Redeploy** (so the build picks up env vars).
+
+5. **Share** the `https://your-app.vercel.app` link — same Supabase data as local, so teams/matches carry over.
+
+### After code changes
+
+Push to `main`; Vercel redeploys automatically.
+
+## Reset data / change teams (not final roster)
+
+All live data is in **Supabase**, not on Vercel.
+
+### Clear matches & scores (keep teams & players)
+
+Supabase → **SQL Editor** → run the **(A)** section in `supabase/reset-tournament.sql` (the five `delete from …` lines for goals, cricket tables, squads, matches).
+
+Then create matches again in the app.
+
+### Change team names or delete a team
+
+The app only **adds** teams/players under **Teams** (`/setup` + scorer PIN).
+
+| Task | Where |
+|------|--------|
+| **Rename team** | Supabase → **Table Editor** → `teams` → edit `name` |
+| **Rename player** | `players` → edit `name` |
+| **Remove player** | Delete row in `players` |
+| **Remove team** | Run match reset **(A)** first, then delete row in `teams` (players cascade) |
+| **New teams from scratch** | Run full reset **(B)** in `reset-tournament.sql`, then use **Create season** / add teams in the app |
+
+### New season (optional)
+
+Either run reset **(B)** + delete `seasons` rows in SQL, or keep one season and only reset matches with **(A)**.
+
+## Security notes
+
+- Scorer PIN is checked server-side; viewers can read all data via Supabase anon key (intended for a friendly tournament).
+- For stricter write access, tighten Supabase RLS and add Supabase Auth for scorers only.
