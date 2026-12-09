@@ -17,16 +17,17 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!season || !isSupabaseConfigured()) return;
+    const seasonId = season.id;
     const supabase = getSupabase();
 
     async function load() {
       try {
         const [t, m, g] = await Promise.all([
-          supabase.from("teams").select("*").eq("season_id", season.id),
+          supabase.from("teams").select("*").eq("season_id", seasonId),
           supabase
             .from("matches")
             .select("*")
-            .eq("season_id", season.id)
+            .eq("season_id", seasonId)
             .order("week_number")
             .order("created_at"),
           supabase.from("football_goals").select("*"),

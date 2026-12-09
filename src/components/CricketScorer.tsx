@@ -462,7 +462,7 @@ export function CricketScorer({
         </div>
       )}
 
-      {readyToScore && (
+      {readyToScore && live && (
         <>
           <div className="card text-sm">
             <p>
