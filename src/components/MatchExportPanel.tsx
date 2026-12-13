@@ -4,85 +4,17 @@ import { useState } from "react";
 import { formatDbError } from "@/lib/errors";
 import {
   downloadMatchFile,
-  MATCH_EXPORT_FORMAT,
+  fetchMatchBundle,
   parseMatchExport,
-  type MatchExportBundle,
 } from "@/lib/match-export";
 import { importMatchBundle } from "@/lib/match-import";
-import { getSupabase } from "@/lib/supabase";
-import type {
-  CricketBatting,
-  CricketBowling,
-  CricketInnings,
-  FootballGoal,
-  Match,
-  Player,
-} from "@/lib/types";
+import type { Match } from "@/lib/types";
 
 type Props = {
   match: Match;
   scorerMode?: boolean;
   onImported?: () => void;
 };
-
-export async function fetchMatchBundle(
-  matchId: string
-): Promise<MatchExportBundle> {
-  const supabase = getSupabase();
-  const { data: match } = await supabase
-    .from("matches")
-    .select("*")
-    .eq("id", matchId)
-    .single();
-  if (!match) throw new Error("Match not found");
-
-  const { data: squad } = await supabase
-    .from("match_squads")
-    .select("player_id")
-    .eq("match_id", matchId);
-
-  const teamIds = [match.team_a_id, match.team_b_id];
-  const { data: players } = await supabase
-    .from("players")
-    .select("*")
-    .in("team_id", teamIds);
-
-  const { data: goals } = await supabase
-    .from("football_goals")
-    .select("*")
-    .eq("match_id", matchId)
-    .order("created_at");
-
-  const { data: innings } = await supabase
-    .from("cricket_innings")
-    .select("*")
-    .eq("match_id", matchId)
-    .order("innings_number");
-
-  const innIds = (innings ?? []).map((i) => i.id);
-  let batting: CricketBatting[] = [];
-  let bowling: CricketBowling[] = [];
-  if (innIds.length) {
-    const [b, w] = await Promise.all([
-      supabase.from("cricket_batting").select("*").in("innings_id", innIds),
-      supabase.from("cricket_bowling").select("*").in("innings_id", innIds),
-    ]);
-    batting = (b.data ?? []) as CricketBatting[];
-    bowling = (w.data ?? []) as CricketBowling[];
-  }
-
-  return {
-    format: MATCH_EXPORT_FORMAT,
-    exported_at: new Date().toISOString(),
-    match: match as Match,
-    squad_player_ids: (squad ?? []).map((s) => s.player_id),
-    players: (players ?? []) as Player[],
-    football_goals: (goals ?? []) as FootballGoal[],
-    cricket_innings: (innings ?? []) as CricketInnings[],
-    cricket_batting: batting,
-    cricket_bowling: bowling,
-  };
-}
 
 export function MatchExportPanel({ match, scorerMode, onImported }: Props) {
   const [status, setStatus] = useState("");
@@ -110,8 +42,16 @@ export function MatchExportPanel({ match, scorerMode, onImported }: Props) {
     setStatus("");
     try {
       const text = await file.text();
+      if (text.includes("tournament-season-v1")) {
+        throw new Error(
+          "This is a full tournament backup — import it under Teams, not on a match page."
+        );
+      }
       const bundle = parseMatchExport(text);
-      await importMatchBundle(getSupabase(), match.id, bundle);
+      const { getSupabase } = await import("@/lib/supabase");
+      await importMatchBundle(getSupabase(), match.id, bundle, {
+        allowRemap: true,
+      });
       setStatus("Import complete — stats restored.");
       onImported?.();
     } catch (e) {

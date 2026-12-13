@@ -7,6 +7,7 @@ import { useSeason } from "@/hooks/useSeason";
 import { formatDbError } from "@/lib/errors";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { Player, Team } from "@/lib/types";
+import { TournamentBackupPanel } from "@/components/TournamentBackupPanel";
 
 export default function SetupPage() {
   return (
@@ -208,6 +209,12 @@ function SetupContent() {
               </div>
             ))}
           </div>
+
+          <TournamentBackupPanel
+            seasonId={season.id}
+            seasonName={season.name}
+            onImported={load}
+          />
         </>
       )}
 

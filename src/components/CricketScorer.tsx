@@ -465,6 +465,23 @@ export function CricketScorer({
   const readyToScore =
     Boolean(live?.striker && live.nonStriker && live.bowler && !picker && ui === "main");
 
+  const remainingBatters = () => {
+    if (!live) return [];
+    return squadBatters(live.battingTeamId).filter((p) => !isDismissed(p.id));
+  };
+
+  const canPickStriker = () => {
+    if (!live) return false;
+    return remainingBatters().some((p) => p.id !== live.nonStriker);
+  };
+
+  const canPickNonStriker = () => {
+    if (!live) return false;
+    return remainingBatters().some((p) => p.id !== live.striker);
+  };
+
+  const inningsInProgress = Boolean(live && currentInnings);
+
   const pickerList = () => {
     if (!live) return [];
     if (picker === "bowler" || picker === "fielder")
@@ -476,7 +493,7 @@ export function CricketScorer({
     const pool = squadBatters(live.battingTeamId).filter(
       (p) => !isDismissed(p.id)
     );
-  return pool.filter((p) => {
+    return pool.filter((p) => {
       if (picker === "striker") return p.id !== live.nonStriker;
       if (picker === "non_striker") return p.id !== live.striker;
       if (picker === "new_batsman") {
@@ -553,30 +570,44 @@ export function CricketScorer({
       {live &&
         (!live.striker || !live.nonStriker || !live.bowler) &&
         !picker && (
-          <div className="flex flex-wrap gap-2">
-            {!live.striker && (
-              <button
-                type="button"
-                onClick={() => setPicker("striker")}
-                className="tap-target flex-1 bg-[var(--surface-2)]"
-              >
-                Pick striker
-              </button>
-            )}
-            {!live.nonStriker && (
-              <button
-                type="button"
-                onClick={() => setPicker("non_striker")}
-                className="tap-target flex-1 bg-[var(--surface-2)]"
-              >
-                Pick non-striker
-              </button>
-            )}
+          <div className="flex flex-col gap-2">
+            {!live.striker &&
+              (canPickStriker() ? (
+                <button
+                  type="button"
+                  onClick={() => setPicker("striker")}
+                  className="tap-target bg-[var(--surface-2)]"
+                >
+                  Pick striker
+                </button>
+              ) : (
+                !live.nonStriker && (
+                  <p className="text-center text-sm text-amber-300">
+                    All batters out — end innings below.
+                  </p>
+                )
+              ))}
+            {!live.nonStriker &&
+              (canPickNonStriker() ? (
+                <button
+                  type="button"
+                  onClick={() => setPicker("non_striker")}
+                  className="tap-target bg-[var(--surface-2)]"
+                >
+                  Pick non-striker
+                </button>
+              ) : (
+                live.striker && (
+                  <p className="text-center text-sm text-amber-300">
+                    All batters out — end innings below.
+                  </p>
+                )
+              ))}
             {!live.bowler && (
               <button
                 type="button"
                 onClick={() => setPicker("bowler")}
-                className="tap-target flex-1 bg-[var(--surface-2)]"
+                className="tap-target bg-[var(--surface-2)]"
               >
                 Pick bowler
               </button>
@@ -589,22 +620,31 @@ export function CricketScorer({
           <p className="mb-2 text-sm font-medium capitalize">
             Select {pickerTitle()}
           </p>
-          <div className="grid grid-cols-2 gap-2">
-            {pickerList().map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => pickPlayer(p.id)}
-                className="tap-target bg-[var(--surface-2)] text-sm"
-              >
-                {p.name}
-              </button>
-            ))}
-          </div>
+          {pickerList().length === 0 ? (
+            <p className="mb-2 text-sm text-amber-300">
+              No one left to select. Use End innings below.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {pickerList().map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => pickPlayer(p.id)}
+                  className="tap-target bg-[var(--surface-2)] text-sm"
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             className="mt-2 text-sm text-[var(--muted)]"
-            onClick={() => setPicker(null)}
+            onClick={() => {
+              setPicker(null);
+              setFillSlot(null);
+            }}
           >
             Cancel
           </button>
@@ -806,13 +846,17 @@ export function CricketScorer({
         </div>
       )}
 
-      {readyToScore && (
+      {inningsInProgress && (
         <button
           type="button"
+          disabled={busy}
           onClick={handleEndInningsClick}
-          className="tap-target border border-white/20"
+          className="tap-target border border-amber-400/50 bg-amber-500/10"
         >
           End innings
+          {!live?.striker || !live?.nonStriker
+            ? " (all out or incomplete lineup)"
+            : ""}
         </button>
       )}
 

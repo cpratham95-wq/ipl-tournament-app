@@ -1,3 +1,4 @@
+import { getSupabase } from "./supabase";
 import type {
   CricketBatting,
   CricketBowling,
@@ -57,6 +58,65 @@ export function parseMatchExport(text: string): MatchExportBundle {
     throw new Error(`Expected format ${MATCH_EXPORT_FORMAT}`);
   }
   return parsed;
+}
+
+export async function fetchMatchBundle(
+  matchId: string
+): Promise<MatchExportBundle> {
+  const supabase = getSupabase();
+  const { data: match } = await supabase
+    .from("matches")
+    .select("*")
+    .eq("id", matchId)
+    .single();
+  if (!match) throw new Error("Match not found");
+
+  const { data: squad } = await supabase
+    .from("match_squads")
+    .select("player_id")
+    .eq("match_id", matchId);
+
+  const teamIds = [match.team_a_id, match.team_b_id];
+  const { data: players } = await supabase
+    .from("players")
+    .select("*")
+    .in("team_id", teamIds);
+
+  const { data: goals } = await supabase
+    .from("football_goals")
+    .select("*")
+    .eq("match_id", matchId)
+    .order("created_at");
+
+  const { data: innings } = await supabase
+    .from("cricket_innings")
+    .select("*")
+    .eq("match_id", matchId)
+    .order("innings_number");
+
+  const innIds = (innings ?? []).map((i) => i.id);
+  let batting: CricketBatting[] = [];
+  let bowling: CricketBowling[] = [];
+  if (innIds.length) {
+    const [b, w] = await Promise.all([
+      supabase.from("cricket_batting").select("*").in("innings_id", innIds),
+      supabase.from("cricket_bowling").select("*").in("innings_id", innIds),
+    ]);
+    batting = (b.data ?? []) as CricketBatting[];
+    bowling = (w.data ?? []) as CricketBowling[];
+  }
+
+  return {
+    format: MATCH_EXPORT_FORMAT,
+    exported_at: new Date().toISOString(),
+    match: match as Match,
+    squad_player_ids: (squad ?? []).map((s) => s.player_id),
+    players: (players ?? []) as Player[],
+    football_goals: (goals ?? []) as FootballGoal[],
+    cricket_innings: (innings ?? []) as CricketInnings[],
+    cricket_batting: batting,
+    cricket_bowling: bowling,
+  };
 }
 
 export function downloadMatchFile(bundle: MatchExportBundle, filename: string) {
