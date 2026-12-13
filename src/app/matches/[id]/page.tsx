@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { MatchExportPanel } from "@/components/MatchExportPanel";
 import { formatOvers, strikeRate, economy } from "@/lib/cricket";
+import { isScorerUnlocked } from "@/lib/scorer-session";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type {
   CricketBatting,
@@ -24,6 +26,11 @@ export default function MatchDetailPage() {
   const [batting, setBatting] = useState<CricketBatting[]>([]);
   const [bowling, setBowling] = useState<CricketBowling[]>([]);
   const [goals, setGoals] = useState<FootballGoal[]>([]);
+  const [scorerOk, setScorerOk] = useState(false);
+
+  useEffect(() => {
+    setScorerOk(isScorerUnlocked());
+  }, []);
 
   const load = useCallback(async () => {
     if (!isSupabaseConfigured()) return;
@@ -138,6 +145,12 @@ export default function MatchDetailPage() {
           </Link>
         )}
       </div>
+
+      <MatchExportPanel
+        match={match}
+        scorerMode={scorerOk}
+        onImported={load}
+      />
 
       {match.sport === "football" && (
         <FootballCard

@@ -50,6 +50,13 @@ export default function MatchesPage() {
   }, [season]);
 
   useEffect(() => {
+    if (teams.length === 2) {
+      setTeamA(teams[0].id);
+      setTeamB(teams[1].id);
+    }
+  }, [teams]);
+
+  useEffect(() => {
     load();
     if (!season || !isSupabaseConfigured()) return;
     const supabase = getSupabase();

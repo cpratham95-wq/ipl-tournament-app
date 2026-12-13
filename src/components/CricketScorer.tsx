@@ -72,6 +72,9 @@ export function CricketScorer({
   const [busy, setBusy] = useState(false);
   const [matchDone, setMatchDone] = useState(false);
   const [msg, setMsg] = useState("");
+  const [fillSlot, setFillSlot] = useState<"striker" | "non_striker" | null>(
+    null
+  );
 
   const allPlayers = [...playersA, ...playersB];
   const pname = (id: string) =>
@@ -84,6 +87,35 @@ export function CricketScorer({
     (teamId === teamA.id ? playersA : playersB).filter((p) =>
       squadIds.has(p.id)
     );
+
+  const isDismissed = (playerId: string) => {
+    if (!live) return false;
+    const row = batting.find(
+      (b) => b.innings_id === live.inningsId && b.player_id === playerId
+    );
+    return Boolean(row?.dismissal);
+  };
+
+  async function insertBattingLine(
+    playerId: string,
+    order: number
+  ) {
+    const supabase = getSupabase();
+    if (!live) return;
+    const { data: ex } = await supabase
+      .from("cricket_batting")
+      .select("id")
+      .eq("innings_id", live.inningsId)
+      .eq("player_id", playerId)
+      .maybeSingle();
+    if (!ex) {
+      await supabase.from("cricket_batting").insert({
+        innings_id: live.inningsId,
+        player_id: playerId,
+        batting_order: order,
+      });
+    }
+  }
 
   const fielders = () =>
     live ? squadBatters(bowlersTeamId(live.battingTeamId)) : [];
@@ -219,34 +251,24 @@ export function CricketScorer({
   async function pickPlayer(id: string) {
     if (!live) return;
     const next = { ...live };
-    const supabase = getSupabase();
 
     if (picker === "striker") {
       next.striker = id;
-      await supabase.from("cricket_batting").insert({
-        innings_id: live.inningsId,
-        player_id: id,
-        batting_order: 1,
-      });
+      await insertBattingLine(id, 1);
     } else if (picker === "non_striker") {
       next.nonStriker = id;
-      await supabase.from("cricket_batting").insert({
-        innings_id: live.inningsId,
-        player_id: id,
-        batting_order: 2,
-      });
+      await insertBattingLine(id, 2);
     } else if (picker === "bowler") {
       next.bowler = id;
       next.ballsInOver = 0;
       setMsg("");
     } else if (picker === "new_batsman") {
-      next.striker = id;
-      await supabase.from("cricket_batting").insert({
-        innings_id: live.inningsId,
-        player_id: id,
-        batting_order: next.nextOrder,
-      });
+      const slot = fillSlot ?? "striker";
+      if (slot === "striker") next.striker = id;
+      else next.nonStriker = id;
+      await insertBattingLine(id, next.nextOrder);
       next.nextOrder += 1;
+      setFillSlot(null);
     } else if (picker === "fielder" && wicket) {
       setPicker(null);
       await finishDismissal({ ...wicket, fielderId: id });
@@ -267,6 +289,7 @@ export function CricketScorer({
 
   async function onLegalRuns(r: number) {
     if (!live?.striker || !live.bowler) return;
+    setMsg("");
     setBusy(true);
     try {
       await scoreLegalRuns(getSupabase(), mkCtx(live), r);
@@ -282,6 +305,7 @@ export function CricketScorer({
 
   async function onNoBallRuns(r: number) {
     if (!live?.striker || !live.bowler) return;
+    setMsg("");
     setBusy(true);
     try {
       await scoreNoBallRuns(getSupabase(), mkCtx(live), r);
@@ -299,6 +323,7 @@ export function CricketScorer({
 
   async function onWide() {
     if (!live?.bowler) return;
+    setMsg("");
     setBusy(true);
     try {
       await scoreWide(getSupabase(), {
@@ -336,11 +361,12 @@ export function CricketScorer({
       const nl = { ...live, striker: outId === live.striker ? "" : live.striker };
       if (outId === live.striker) {
         persistLive({ ...nl, striker: "" });
-        setPicker("new_batsman");
+        setFillSlot("striker");
       } else {
         persistLive({ ...nl, nonStriker: "" });
-        setPicker("non_striker");
+        setFillSlot("non_striker");
       }
+      setPicker("new_batsman");
       setUi("main");
       setWicket(null);
       await refresh();
@@ -369,6 +395,7 @@ export function CricketScorer({
       nonStriker: outId === nl.nonStriker ? "" : nl.nonStriker,
     };
     afterOver(afterOut, overComplete && w.legalBall);
+    setFillSlot(outId === live.striker ? "striker" : "non_striker");
     setPicker("new_batsman");
     setUi("main");
     setWicket(null);
@@ -388,9 +415,7 @@ export function CricketScorer({
         setUi("main");
         setWicket(null);
         setPicker(null);
-        setMsg("Undone last ball/event");
-      } else {
-        setMsg("Nothing to undo");
+        setFillSlot(null);
       }
       await refresh();
     } catch (e) {
@@ -448,15 +473,25 @@ export function CricketScorer({
       return [live.striker, live.nonStriker]
         .map((id) => squadBatters(live.battingTeamId).find((p) => p.id === id))
         .filter(Boolean) as Player[];
-    return squadBatters(live.battingTeamId).filter((p) => {
+    const pool = squadBatters(live.battingTeamId).filter(
+      (p) => !isDismissed(p.id)
+    );
+  return pool.filter((p) => {
+      if (picker === "striker") return p.id !== live.nonStriker;
+      if (picker === "non_striker") return p.id !== live.striker;
       if (picker === "new_batsman") {
-        const row = batting.find(
-          (b) => b.innings_id === live.inningsId && b.player_id === p.id
-        );
-        return !row?.dismissal;
+        return p.id !== live.striker && p.id !== live.nonStriker;
       }
       return true;
     });
+  };
+
+  const pickerTitle = () => {
+    if (!picker) return "";
+    if (picker === "new_batsman" && fillSlot) {
+      return `New ${fillSlot === "striker" ? "striker" : "non-striker"}`;
+    }
+    return picker.replace("_", " ");
   };
 
   if (matchDone || match.status === "completed") {
@@ -552,7 +587,7 @@ export function CricketScorer({
       {picker && (
         <div>
           <p className="mb-2 text-sm font-medium capitalize">
-            Select {picker.replace("_", " ")}
+            Select {pickerTitle()}
           </p>
           <div className="grid grid-cols-2 gap-2">
             {pickerList().map((p) => (
