@@ -55,6 +55,7 @@ export type CricketBatting = {
   sixes: number;
   dismissal: string | null;
   bowler_player_id: string | null;
+  fielder_player_id?: string | null;
   batting_order: number;
 };
 

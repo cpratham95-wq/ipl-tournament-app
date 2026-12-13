@@ -57,6 +57,16 @@ Open [http://localhost:3000](http://localhost:3000).
 - Pick scoring team → **Goal** → scorer → optional assist.
 - **Undo last** / **End match** sets winner from goals.
 
+### Cricket scoring (updated)
+
+- **Undo last** reverses the previous ball/event (requires `migration-cricket-v2.sql`).
+- **No ball** — penalty + runs off the bat; run out on no ball supported.
+- **Wicket** — bowled, caught (fielder), run out (0–3 runs then out), retire hurt (no extra ball, no wicket).
+- After **6 legal balls**, strike swaps and you are prompted to pick the next bowler.
+- **Players** in the nav — season stats per player.
+
+Run once in Supabase SQL Editor: `supabase/migration-cricket-v2.sql`
+
 ## Deploy (Vercel)
 
 ### One-time

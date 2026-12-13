@@ -33,6 +33,9 @@ export default function RootLayout({
               <Link href="/matches" className="hover:text-white">
                 Matches
               </Link>
+              <Link href="/players" className="hover:text-white">
+                Players
+              </Link>
               <Link href="/setup" className="hover:text-white">
                 Teams
               </Link>

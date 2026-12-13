@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { SetupBanner } from "@/components/SetupBanner";
+import { formatDbError } from "@/lib/errors";
+import { fetchHomeDashboard } from "@/lib/home-dashboard";
 import { cricketStandings, footballStandings } from "@/lib/standings";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { FootballGoal, Match, Team } from "@/lib/types";
@@ -15,32 +17,22 @@ export default function HomePage() {
   const [goals, setGoals] = useState<FootballGoal[]>([]);
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
+  const seasonId = season?.id;
+
   useEffect(() => {
-    if (!season || !isSupabaseConfigured()) return;
-    const seasonId = season.id;
+    if (!seasonId || !isSupabaseConfigured()) return;
+    const sid: string = seasonId;
     const supabase = getSupabase();
 
     async function load() {
       try {
-        const [t, m, g] = await Promise.all([
-          supabase.from("teams").select("*").eq("season_id", seasonId),
-          supabase
-            .from("matches")
-            .select("*")
-            .eq("season_id", seasonId)
-            .order("week_number")
-            .order("created_at"),
-          supabase.from("football_goals").select("*"),
-        ]);
-        if (t.error) throw t.error;
-        if (m.error) throw m.error;
-        if (g.error) throw g.error;
-        setTeams(t.data ?? []);
-        setMatches(m.data ?? []);
-        const matchIds = new Set((m.data ?? []).map((x) => x.id));
-        setGoals((g.data ?? []).filter((x) => matchIds.has(x.match_id)));
+        const data = await fetchHomeDashboard(sid);
+        setTeams(data.teams);
+        setMatches(data.matches);
+        setGoals(data.goals);
+        setLoadErr(null);
       } catch (e) {
-        setLoadErr(e instanceof Error ? e.message : "Load failed");
+        setLoadErr(formatDbError(e));
       }
     }
     load();
@@ -62,7 +54,7 @@ export default function HomePage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [season]);
+  }, [seasonId]);
 
   const live = matches.filter((m) => m.status === "live");
   const fb = footballStandings(teams, matches, goals);
