@@ -7,11 +7,8 @@ import type { CricketBatting, CricketBowling, CricketInnings } from "./types";
 // innings for Undo, applies the change atomically, logs the event and returns
 // the match scorecard, so callers don't need to refetch.
 
-export type DismissalKind =
-  | "bowled"
-  | "caught"
-  | "run_out"
-  | "retired_hurt";
+export type { DismissalKind } from "./cricket-rules";
+import type { DismissalKind } from "./cricket-rules";
 
 export type MatchScoreState = {
   innings: CricketInnings[];
@@ -42,7 +39,8 @@ async function call<T>(
 export function scoreLegalRuns(
   supabase: SupabaseClient,
   ctx: ScoreCtx,
-  runs: number
+  runs: number,
+  maiden = false
 ) {
   return call<MatchScoreState>(supabase, "cricket_score_legal_runs", {
     p_innings_id: ctx.inningsId,
@@ -52,6 +50,7 @@ export function scoreLegalRuns(
     p_runs: runs,
     p_live_before: ctx.liveBefore,
     p_live_after: ctx.liveAfter,
+    p_maiden: maiden,
   });
 }
 
@@ -99,6 +98,8 @@ export function scoreDismissal(
     dismissalLabel: string;
     /** Run out off a no ball: adds the 1-run no-ball penalty. */
     noBall?: boolean;
+    /** This ball completed a 0-run over. */
+    maiden?: boolean;
   }
 ) {
   return call<MatchScoreState>(supabase, "cricket_score_dismissal", {
@@ -116,6 +117,7 @@ export function scoreDismissal(
     p_live_before: ctx.liveBefore,
     p_live_after: ctx.liveAfter,
     p_no_ball: ctx.noBall ?? false,
+    p_maiden: ctx.maiden ?? false,
   });
 }
 

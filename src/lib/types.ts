@@ -33,18 +33,26 @@ export type Match = {
   team_b_overs?: number | null;
   winner_team_id?: string | null;
   notes?: string | null;
+  /** Overs per innings (null = no limit). Editable until innings 2 starts. */
+  overs_limit?: number | null;
+  overs_per_bowler?: number;
+  /** e.g. "Tigers won by 12 runs" */
+  result_text?: string | null;
+  tie_resolution?: "super_over" | "shared" | null;
   created_at?: string;
 };
 
 export type CricketInnings = {
   id: string;
   match_id: string;
-  innings_number: 1 | 2;
+  innings_number: 1 | 2 | 3 | 4;
   batting_team_id: string;
   total_runs: number;
   total_wickets: number;
   total_overs: number;
   extras: number;
+  wides: number;
+  no_balls: number;
   /** Scorer's live state (batters, bowler, ball in over); null before it's set. */
   live_state: CricketLiveState | null;
   completed: boolean;

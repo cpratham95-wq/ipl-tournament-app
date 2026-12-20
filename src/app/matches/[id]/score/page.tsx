@@ -12,13 +12,13 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { formatDbError } from "@/lib/errors";
 import type { Match, Player, Team } from "@/lib/types";
 
-/** Undo "End innings 2": back to live, result cleared, innings 2 open again. */
+/** Undo ending the match: back to live, result cleared, last innings open again. */
 async function reopenLastInnings(matchId: string) {
-  if (!window.confirm("Reopen innings 2? The result will be cleared until it ends again.")) return;
+  if (!window.confirm("Reopen the last innings? The result will be cleared until it ends again.")) return;
   const supabase = getSupabase();
   const { data: last } = await supabase
     .from("cricket_innings")
-    .select("id")
+    .select("id, innings_number")
     .eq("match_id", matchId)
     .order("innings_number", { ascending: false })
     .limit(1)
@@ -28,7 +28,13 @@ async function reopenLastInnings(matchId: string) {
     : { error: null };
   const r2 = await supabase
     .from("matches")
-    .update({ status: "live", winner_team_id: null })
+    .update({
+      status: "live",
+      winner_team_id: null,
+      result_text: null,
+      // a super over that was played stays chosen; a "shared points" choice is undone
+      ...(last && last.innings_number <= 2 ? { tie_resolution: null } : {}),
+    })
     .eq("id", matchId);
   const err = r1.error ?? r2.error;
   if (err) alert(formatDbError(err));
@@ -157,20 +163,21 @@ function ScoreContent() {
             playersA={playersA}
             playersB={playersB}
             squadIds={squadIds}
+            onSquadChanged={load}
           />
         </div>
       )}
 
       {match.status === "completed" && (
         <div className="card mt-6 flex flex-col gap-2 text-center">
-          <p className="text-[var(--muted)]">Match finished.</p>
+          <p className="text-[var(--muted)]">{match.result_text ?? "Match finished."}</p>
           {match.sport === "cricket" && (
             <button
               type="button"
               onClick={() => reopenLastInnings(match.id).then(load)}
               className="text-sm text-[var(--muted)] underline"
             >
-              Ended the match by mistake? Reopen innings 2
+              Ended the match by mistake? Reopen the last innings
             </button>
           )}
         </div>

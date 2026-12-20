@@ -130,10 +130,17 @@ export default function MatchDetailPage() {
             {teamName(match.team_a_id)} vs {teamName(match.team_b_id)}
           </h1>
           <p className="mt-1 capitalize text-[var(--accent)]">{match.status}</p>
-          {match.winner_team_id && (
-            <p className="text-sm">
-              Winner: <strong>{teamName(match.winner_team_id)}</strong>
-            </p>
+          {match.result_text ? (
+            <p className="text-sm font-semibold">{match.result_text}</p>
+          ) : (
+            match.winner_team_id && (
+              <p className="text-sm">
+                Winner: <strong>{teamName(match.winner_team_id)}</strong>
+              </p>
+            )
+          )}
+          {match.sport === "cricket" && match.overs_limit && (
+            <p className="text-xs text-[var(--muted)]">{match.overs_limit} overs a side</p>
           )}
         </div>
         {match.status !== "completed" && (
@@ -166,7 +173,8 @@ export default function MatchDetailPage() {
         innings.map((inn) => (
           <div key={inn.id} className="card mt-4">
             <h2 className="font-semibold">
-              Innings {inn.innings_number} — {teamName(inn.batting_team_id)}
+              {inn.innings_number >= 3 ? `Super over ${inn.innings_number - 2}` : `Innings ${inn.innings_number}`}{" "}
+              — {teamName(inn.batting_team_id)}
             </h2>
             <p className="text-2xl font-bold">
               {inn.total_runs}/{inn.total_wickets}{" "}
@@ -174,6 +182,11 @@ export default function MatchDetailPage() {
                 ({formatOvers(inn.total_overs)} ov)
               </span>
             </p>
+            {inn.extras > 0 && (
+              <p className="text-xs text-[var(--muted)]">
+                Extras {inn.extras} (wd {inn.wides ?? 0}, nb {inn.no_balls ?? 0})
+              </p>
+            )}
             <table className="mt-4 w-full text-sm">
               <thead className="text-left text-[var(--muted)]">
                 <tr>
@@ -191,11 +204,9 @@ export default function MatchDetailPage() {
                     <tr key={b.id} className="border-t border-white/5">
                       <td className="py-1">
                         {playerName(b.player_id)}
-                        {b.dismissal && (
-                          <span className="block text-xs text-[var(--muted)]">
-                            {b.dismissal}
-                          </span>
-                        )}
+                        <span className="block text-xs text-[var(--muted)]">
+                          {b.dismissal ?? "not out"}
+                        </span>
                       </td>
                       <td>{b.runs}</td>
                       <td>{b.balls}</td>
@@ -209,6 +220,7 @@ export default function MatchDetailPage() {
                 <tr>
                   <th>Bowler</th>
                   <th>O</th>
+                  <th>M</th>
                   <th>R</th>
                   <th>W</th>
                   <th>Econ</th>
@@ -221,6 +233,7 @@ export default function MatchDetailPage() {
                     <tr key={b.id} className="border-t border-white/5">
                       <td className="py-1">{playerName(b.player_id)}</td>
                       <td>{formatOvers(b.overs)}</td>
+                      <td>{b.maidens}</td>
                       <td>{b.runs_conceded}</td>
                       <td>{b.wickets}</td>
                       <td>{economy(b.runs_conceded, b.overs)}</td>

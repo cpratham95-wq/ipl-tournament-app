@@ -7,6 +7,7 @@ import { formatDbError } from "@/lib/errors";
 import { fetchHomeDashboard } from "@/lib/home-dashboard";
 import { cricketStandings, footballStandings } from "@/lib/standings";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import type { NrrInnings } from "@/lib/cricket-rules";
 import type { FootballGoal, Match, Team } from "@/lib/types";
 import { useSeason } from "@/hooks/useSeason";
 
@@ -15,6 +16,8 @@ export default function HomePage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [goals, setGoals] = useState<FootballGoal[]>([]);
+  const [innings, setInnings] = useState<NrrInnings[]>([]);
+  const [squadSizes, setSquadSizes] = useState<Map<string, number>>(new Map());
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
   const seasonId = season?.id;
@@ -30,6 +33,8 @@ export default function HomePage() {
         setTeams(data.teams);
         setMatches(data.matches);
         setGoals(data.goals);
+        setInnings(data.innings);
+        setSquadSizes(data.squadSizes);
         setLoadErr(null);
       } catch (e) {
         setLoadErr(formatDbError(e));
@@ -58,7 +63,12 @@ export default function HomePage() {
 
   const live = matches.filter((m) => m.status === "live");
   const fb = footballStandings(teams, matches, goals);
-  const cr = cricketStandings(teams, matches);
+  const cr = cricketStandings(
+    teams,
+    matches,
+    innings,
+    (m, t) => squadSizes.get(`${m}:${t}`) ?? 11
+  );
 
   return (
     <div>
@@ -144,6 +154,8 @@ export default function HomePage() {
                 <th>P</th>
                 <th>W</th>
                 <th>L</th>
+                <th>T</th>
+                <th>NRR</th>
                 <th className="text-right">Pts</th>
               </tr>
             </thead>
@@ -154,6 +166,10 @@ export default function HomePage() {
                   <td>{r.played}</td>
                   <td>{r.won}</td>
                   <td>{r.lost}</td>
+                  <td>{r.tied}</td>
+                  <td className="tabular-nums">
+                    {r.nrr === null ? "—" : `${r.nrr >= 0 ? "+" : ""}${r.nrr.toFixed(2)}`}
+                  </td>
                   <td className="text-right font-bold">{r.points}</td>
                 </tr>
               ))}

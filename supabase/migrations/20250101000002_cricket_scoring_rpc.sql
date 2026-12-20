@@ -13,6 +13,28 @@
 
 alter table cricket_innings add column if not exists live_state jsonb;
 alter table cricket_innings add column if not exists completed boolean not null default false;
+alter table cricket_innings add column if not exists wides int not null default 0;
+alter table cricket_innings add column if not exists no_balls int not null default 0;
+
+-- Match settings and result
+alter table matches add column if not exists overs_limit int check (overs_limit > 0);
+alter table matches add column if not exists overs_per_bowler int not null default 1 check (overs_per_bowler > 0);
+alter table matches add column if not exists result_text text;
+alter table matches add column if not exists tie_resolution text check (tie_resolution in ('super_over', 'shared'));
+
+-- Innings 3 and 4 are the super over
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'cricket_innings'::regclass and contype = 'c'
+             and pg_get_constraintdef(oid) like '%innings_number%'
+  loop
+    execute format('alter table cricket_innings drop constraint %I', c);
+  end loop;
+end $$;
+alter table cricket_innings add constraint cricket_innings_innings_number_check
+  check (innings_number between 1 and 4);
 
 -- Backfill: innings of finished matches, and any innings followed by a later one, are done.
 update cricket_innings i set completed = true
@@ -27,6 +49,8 @@ drop function if exists cricket_score_wide(uuid, uuid, int, jsonb);
 drop function if exists cricket_score_no_ball(uuid, uuid, int, uuid, int, jsonb);
 drop function if exists cricket_score_dismissal(uuid, uuid, int, uuid, uuid, text, uuid, int, boolean, boolean, text, jsonb);
 drop function if exists cricket_score_retire_hurt(uuid, uuid, int, jsonb);
+drop function if exists cricket_score_legal_runs(uuid, uuid, int, uuid, int, jsonb, jsonb);
+drop function if exists cricket_score_dismissal(uuid, uuid, int, uuid, uuid, text, uuid, int, boolean, boolean, text, jsonb, jsonb, boolean);
 
 -- ── helpers (not callable through the API) ─────────────────────────────────
 
@@ -46,7 +70,8 @@ returns jsonb language sql stable as $$
     'bowling', coalesce((select jsonb_object_agg(w.player_id, to_jsonb(w))
                          from cricket_bowling w where w.innings_id = p_innings_id), '{}'::jsonb),
     'innings', (select jsonb_build_object('total_runs', i.total_runs, 'total_wickets', i.total_wickets,
-                                          'total_overs', i.total_overs, 'extras', i.extras)
+                                          'total_overs', i.total_overs, 'extras', i.extras,
+                                          'wides', i.wides, 'no_balls', i.no_balls)
                 from cricket_innings i where i.id = p_innings_id)
   );
 $$;
@@ -111,7 +136,7 @@ $$;
 
 create or replace function cricket_score_legal_runs(
   p_innings_id uuid, p_striker_id uuid, p_striker_order int, p_bowler_id uuid,
-  p_runs int, p_live_before jsonb, p_live_after jsonb
+  p_runs int, p_live_before jsonb, p_live_after jsonb, p_maiden boolean default false
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bat uuid; v_bowl uuid;
@@ -126,7 +151,8 @@ begin
     fours = fours + (p_runs = 4)::int, sixes = sixes + (p_runs = 6)::int
   where id = v_bat;
   update cricket_bowling set
-    runs_conceded = runs_conceded + p_runs, overs = _cricket_add_ball(overs)
+    runs_conceded = runs_conceded + p_runs, overs = _cricket_add_ball(overs),
+    maidens = maidens + p_maiden::int  -- client sets it when this ball ends a 0-run over
   where id = v_bowl;
   update cricket_innings set
     total_runs = total_runs + p_runs, total_overs = _cricket_add_ball(total_overs),
@@ -151,6 +177,7 @@ begin
   update cricket_bowling set runs_conceded = runs_conceded + p_wide_runs where id = v_bowl;
   update cricket_innings set
     total_runs = total_runs + p_wide_runs, extras = extras + p_wide_runs,
+    wides = wides + p_wide_runs,
     live_state = p_live_after
   where id = p_innings_id;
 
@@ -171,14 +198,16 @@ begin
   v_bat := _cricket_ensure_batting(p_innings_id, p_striker_id, p_striker_order);
   v_bowl := _cricket_ensure_bowling(p_innings_id, p_bowler_id);
 
-  -- 1-run penalty to extras; runs off the bat go to the batter (no ball faced)
+  -- 1-run penalty to extras; runs off the bat go to the batter.
+  -- A no ball counts as a ball faced by the striker (a wide doesn't).
   update cricket_batting set
-    runs = runs + p_bat_runs,
+    runs = runs + p_bat_runs, balls = balls + 1,
     fours = fours + (p_bat_runs = 4)::int, sixes = sixes + (p_bat_runs = 6)::int
   where id = v_bat;
   update cricket_bowling set runs_conceded = runs_conceded + 1 + p_bat_runs where id = v_bowl;
   update cricket_innings set
     total_runs = total_runs + 1 + p_bat_runs, extras = extras + 1,
+    no_balls = no_balls + 1,
     live_state = p_live_after
   where id = p_innings_id;
 
@@ -191,7 +220,8 @@ create or replace function cricket_score_dismissal(
   p_innings_id uuid, p_striker_id uuid, p_striker_order int, p_bowler_id uuid,
   p_out_id uuid, p_kind text, p_fielder_id uuid, p_runs_before_out int,
   p_legal_ball boolean, p_credit_bowler boolean, p_dismissal_label text,
-  p_live_before jsonb, p_live_after jsonb, p_no_ball boolean default false
+  p_live_before jsonb, p_live_after jsonb, p_no_ball boolean default false,
+  p_maiden boolean default false
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bat uuid; v_out uuid; v_bowl uuid; v_pen int;
@@ -200,11 +230,12 @@ begin
   v_snap := _cricket_snap(p_innings_id);
   v_pen := p_no_ball::int;  -- run out off a no ball: 1-run penalty to extras and bowler
 
-  -- the striker faced the ball (even when the non-striker is the one run out)
+  -- the striker faced the ball (even when the non-striker is the one run out);
+  -- a no ball counts as a ball faced. Retirements happen between balls.
   v_bat := _cricket_ensure_batting(p_innings_id, p_striker_id, p_striker_order);
   update cricket_batting set
     runs = runs + p_runs_before_out,
-    balls = balls + p_legal_ball::int
+    balls = balls + (p_legal_ball or p_no_ball)::int
   where id = v_bat;
 
   v_out := _cricket_ensure_batting(p_innings_id, p_out_id, p_striker_order);
@@ -218,11 +249,13 @@ begin
   update cricket_bowling set
     runs_conceded = runs_conceded + p_runs_before_out + v_pen,
     overs = case when p_legal_ball then _cricket_add_ball(overs) else overs end,
-    wickets = wickets + p_credit_bowler::int
+    wickets = wickets + p_credit_bowler::int,
+    maidens = maidens + p_maiden::int
   where id = v_bowl;
   update cricket_innings set
     total_runs = total_runs + p_runs_before_out + v_pen,
     extras = extras + v_pen,
+    no_balls = no_balls + v_pen,
     total_overs = case when p_legal_ball then _cricket_add_ball(total_overs) else total_overs end,
     total_wickets = total_wickets + (p_kind <> 'retired_hurt')::int,
     live_state = p_live_after
@@ -269,6 +302,8 @@ begin
     total_wickets = (v_snap -> 'innings' ->> 'total_wickets')::int,
     total_overs = (v_snap -> 'innings' ->> 'total_overs')::numeric,
     extras = (v_snap -> 'innings' ->> 'extras')::int,
+    wides = coalesce((v_snap -> 'innings' ->> 'wides')::int, wides),
+    no_balls = coalesce((v_snap -> 'innings' ->> 'no_balls')::int, no_balls),
     live_state = coalesce(v_ev.payload -> 'liveBefore', live_state)
   where id = p_innings_id;
 
@@ -304,10 +339,10 @@ revoke execute on function
 from public, anon, authenticated;
 
 grant execute on function
-  cricket_score_legal_runs(uuid, uuid, int, uuid, int, jsonb, jsonb),
+  cricket_score_legal_runs(uuid, uuid, int, uuid, int, jsonb, jsonb, boolean),
   cricket_score_wide(uuid, uuid, int, jsonb, jsonb),
   cricket_score_no_ball(uuid, uuid, int, uuid, int, jsonb, jsonb),
-  cricket_score_dismissal(uuid, uuid, int, uuid, uuid, text, uuid, int, boolean, boolean, text, jsonb, jsonb, boolean),
+  cricket_score_dismissal(uuid, uuid, int, uuid, uuid, text, uuid, int, boolean, boolean, text, jsonb, jsonb, boolean, boolean),
   cricket_score_retire_hurt(uuid, uuid, int, jsonb, jsonb),
   cricket_undo_last(uuid)
 to anon, authenticated;

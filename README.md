@@ -90,6 +90,20 @@ Then `npm run dev`. Supabase Studio (table editor) is at http://127.0.0.1:54323.
 
 Run once in Supabase SQL Editor: `supabase/migration-cricket-v2.sql`
 
+### Cricket rules (turf)
+
+- **Overs per innings** — set in *Match settings & late players* on the scoring screen; can change
+  until innings 2 starts (late players → more overs). Innings ends automatically when overs run out,
+  the side is all out, or the target is reached (scoring stops; tap **End innings** or **Undo**).
+- **All out** = squad size − 1 (no last man standing). **Late players** can be added to the squad at any time.
+- **Overs per bowler** — match setting (default 1). No bowler bowls two overs in a row.
+- **Wide** = 1 run, re-bowled, not a ball faced. **No ball** = 1 run + **free hit** (only a run out on a free hit;
+  it carries over wides/no balls). A no ball counts as a ball faced.
+- **Dismissals** — bowled, caught (pick the bowler for c & b), stumped, hit wicket, run out (asks which end),
+  retired hurt (can come back), retired out. No byes, leg byes or LBW.
+- **Tie** — choose a **super over** (1 over, 2 wickets each; tied again → shared) or **share points**.
+- **Points** — win 2, tie 1 each, loss 0. Standings tie-break on **net run rate** (all-out sides charged full overs).
+
 ### Fast scoring (one request per ball)
 
 Each scoring tap (runs, wide, no ball, wicket, retire hurt, undo) is a single Postgres function call
