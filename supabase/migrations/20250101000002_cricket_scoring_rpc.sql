@@ -105,6 +105,21 @@ begin
   return v_match;
 end $$;
 
+-- Refuses a ball scored from an out-of-date screen: the batters/bowler the
+-- client thinks are in must match the saved live state.
+create or replace function _cricket_check_live(p_innings_id uuid, p_live_before jsonb)
+returns void language plpgsql as $$
+declare v_saved jsonb;
+begin
+  select live_state into v_saved from cricket_innings where id = p_innings_id;
+  if v_saved is null or p_live_before is null then return; end if;
+  if coalesce(v_saved ->> 'striker', '') <> coalesce(p_live_before ->> 'striker', '')
+     or coalesce(v_saved ->> 'nonStriker', '') <> coalesce(p_live_before ->> 'nonStriker', '')
+     or coalesce(v_saved ->> 'bowler', '') <> coalesce(p_live_before ->> 'bowler', '') then
+    raise exception 'STALE_SCORER: the score changed on another screen. It has been refreshed; check and tap again.';
+  end if;
+end $$;
+
 create or replace function _cricket_ensure_batting(p_innings_id uuid, p_player_id uuid, p_order int)
 returns uuid language plpgsql as $$
 declare v_id uuid;
@@ -142,6 +157,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bat uuid; v_bowl uuid;
 begin
   v_match := _cricket_lock_innings(p_innings_id);
+  perform _cricket_check_live(p_innings_id, p_live_before);
   v_snap := _cricket_snap(p_innings_id);
   v_bat := _cricket_ensure_batting(p_innings_id, p_striker_id, p_striker_order);
   v_bowl := _cricket_ensure_bowling(p_innings_id, p_bowler_id);
@@ -171,6 +187,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bowl uuid;
 begin
   v_match := _cricket_lock_innings(p_innings_id);
+  perform _cricket_check_live(p_innings_id, p_live_before);
   v_snap := _cricket_snap(p_innings_id);
   v_bowl := _cricket_ensure_bowling(p_innings_id, p_bowler_id);
 
@@ -194,6 +211,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bat uuid; v_bowl uuid;
 begin
   v_match := _cricket_lock_innings(p_innings_id);
+  perform _cricket_check_live(p_innings_id, p_live_before);
   v_snap := _cricket_snap(p_innings_id);
   v_bat := _cricket_ensure_batting(p_innings_id, p_striker_id, p_striker_order);
   v_bowl := _cricket_ensure_bowling(p_innings_id, p_bowler_id);
@@ -227,6 +245,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_bat uuid; v_out uuid; v_bowl uuid; v_pen int;
 begin
   v_match := _cricket_lock_innings(p_innings_id);
+  perform _cricket_check_live(p_innings_id, p_live_before);
   v_snap := _cricket_snap(p_innings_id);
   v_pen := p_no_ball::int;  -- run out off a no ball: 1-run penalty to extras and bowler
 
@@ -273,6 +292,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_match uuid; v_snap jsonb; v_out uuid;
 begin
   v_match := _cricket_lock_innings(p_innings_id);
+  perform _cricket_check_live(p_innings_id, p_live_before);
   v_snap := _cricket_snap(p_innings_id);
   v_out := _cricket_ensure_batting(p_innings_id, p_out_id, p_striker_order);
   update cricket_batting set dismissal = 'retired hurt' where id = v_out;
@@ -335,7 +355,8 @@ end $$;
 revoke execute on function
   _cricket_add_ball(numeric), _cricket_snap(uuid), _cricket_match_state(uuid),
   _cricket_lock_innings(uuid), _cricket_ensure_batting(uuid, uuid, int),
-  _cricket_ensure_bowling(uuid, uuid), _cricket_log_event(uuid, text, jsonb)
+  _cricket_ensure_bowling(uuid, uuid), _cricket_log_event(uuid, text, jsonb),
+  _cricket_check_live(uuid, jsonb)
 from public, anon, authenticated;
 
 grant execute on function

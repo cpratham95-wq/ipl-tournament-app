@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   afterDismissal,
   afterLegalRuns,
@@ -171,13 +171,19 @@ export function CricketScorer({
 
   const fielders = () => (live ? squadOf(otherTeam(live.battingTeamId)) : []);
 
+  // Bumped on every local write. A refetch that started before the latest
+  // write is stale and must not overwrite what that write returned.
+  const writeSeq = useRef(0);
+
   const applyState = useCallback((s: MatchScoreState) => {
+    writeSeq.current++;
     setInnings(s.innings);
     setBatting(s.batting);
     setBowling(s.bowling);
   }, []);
 
   const refresh = useCallback(async () => {
+    const seq = writeSeq.current;
     const supabase = getSupabase();
     const { data: inn } = await supabase
       .from("cricket_innings")
@@ -196,10 +202,13 @@ export function CricketScorer({
       b = (br.data ?? []) as CricketBatting[];
       w = (wr.data ?? []) as CricketBowling[];
     }
-    applyState({ innings: list, batting: b, bowling: w });
+    if (seq !== writeSeq.current) return; // a newer local write landed meanwhile
+    setInnings(list);
+    setBatting(b);
+    setBowling(w);
     setLoaded(true);
     if (match.status === "completed") setMatchDone(true);
-  }, [match.id, match.status, applyState]);
+  }, [match.id, match.status]);
 
   useEffect(() => {
     refresh();
@@ -259,6 +268,7 @@ export function CricketScorer({
 
   /** Save the live state on the innings (pickers, swap strike). */
   async function persistLive(state: CricketLiveState) {
+    writeSeq.current++;
     setInnings((list) =>
       list.map((i) => (i.id === state.inningsId ? { ...i, live_state: state } : i))
     );
@@ -266,6 +276,7 @@ export function CricketScorer({
       .from("cricket_innings")
       .update({ live_state: state })
       .eq("id", state.inningsId);
+    writeSeq.current++; // a refetch that started mid-save may have read the old state
     if (error) alert(formatDbError(error));
   }
 
@@ -347,7 +358,13 @@ export function CricketScorer({
     try {
       await fn();
     } catch (e) {
-      alert(formatDbError(e));
+      const text = formatDbError(e);
+      if (text.includes("STALE_SCORER")) {
+        await refresh();
+        alert(text.replace(/^.*STALE_SCORER:\s*/, "").replace(/\s*—\s*code:.*$/, ""));
+      } else {
+        alert(text);
+      }
     } finally {
       setBusy(false);
     }
@@ -764,7 +781,9 @@ export function CricketScorer({
         </div>
       )}
 
-      {msg && <p className="text-center text-sm text-amber-300">{msg}</p>}
+      {msg && !status?.done && (
+        <p className="text-center text-sm text-amber-300">{msg}</p>
+      )}
 
       {status?.done && current && (
         <div className="card flex flex-col gap-2 text-center">
@@ -921,9 +940,9 @@ export function CricketScorer({
         </div>
       )}
 
-      {picker && picker !== "end" && (
+      {picker && picker !== "end" && !status?.done && (
         <div>
-          <p className="mb-2 text-sm font-medium capitalize">
+          <p className="mb-2 text-sm font-medium first-letter:uppercase">
             Select {pickerTitle()}
           </p>
           {pickerList().length === 0 ? (
