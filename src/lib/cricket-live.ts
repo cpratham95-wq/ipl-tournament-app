@@ -55,3 +55,29 @@ export function afterRunoutRuns(
   }
   return { live: next, overComplete };
 }
+/**
+ * After a dismissal (with any runs completed before it). Works out the crease
+ * from the state *after* runs and any end-of-over swap, so the empty slot is
+ * where the out batter actually was.
+ */
+export function afterDismissal(
+  live: CricketLiveState,
+  outId: string,
+  runs: number,
+  legalBall: boolean
+): {
+  live: CricketLiveState;
+  overComplete: boolean;
+  fillSlot: "striker" | "non_striker";
+} {
+  const { live: nl, overComplete } = afterRunoutRuns(live, runs, legalBall);
+  return {
+    live: {
+      ...nl,
+      striker: nl.striker === outId ? "" : nl.striker,
+      nonStriker: nl.nonStriker === outId ? "" : nl.nonStriker,
+    },
+    overComplete,
+    fillSlot: nl.striker === outId ? "striker" : "non_striker",
+  };
+}

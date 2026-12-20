@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  afterDismissal,
   afterLegalRuns,
-  afterRunoutRuns,
   type CricketLiveState,
   LIVE_KEY,
   swapStriker,
@@ -73,6 +73,8 @@ export function CricketScorer({
   const [busy, setBusy] = useState(false);
   const [matchDone, setMatchDone] = useState(false);
   const [msg, setMsg] = useState("");
+  // Wicket on the last ball: pick the new batter first, then the next bowler.
+  const [bowlerDue, setBowlerDue] = useState(false);
   const [fillSlot, setFillSlot] = useState<"striker" | "non_striker" | null>(
     null
   );
@@ -284,6 +286,14 @@ export function CricketScorer({
       await insertBattingLine(id, next.nextOrder);
       next.nextOrder += 1;
       setFillSlot(null);
+      if (bowlerDue) {
+        setBowlerDue(false);
+        persistLive(next);
+        setMsg("Over complete — pick next bowler");
+        setPicker("bowler");
+        await refresh();
+        return;
+      }
     } else if (picker === "fielder" && wicket) {
       setPicker(null);
       await finishDismissal({ ...wicket, fielderId: id });
@@ -400,18 +410,18 @@ export function CricketScorer({
     });
     applyState(state);
 
-    const { live: nl, overComplete } = afterRunoutRuns(
+    const { live: afterOut, overComplete, fillSlot: slot } = afterDismissal(
       live,
+      outId,
       w.runsBeforeOut,
       w.legalBall
     );
-    const afterOut = {
-      ...nl,
-      striker: outId === nl.striker ? "" : nl.striker,
-      nonStriker: outId === nl.nonStriker ? "" : nl.nonStriker,
-    };
-    afterOver(afterOut, overComplete && w.legalBall);
-    setFillSlot(outId === live.striker ? "striker" : "non_striker");
+    persistLive(afterOut);
+    if (overComplete) {
+      setBowlerDue(true);
+      setMsg("Over complete — pick new batter, then next bowler");
+    }
+    setFillSlot(slot);
     setPicker("new_batsman");
     setUi("main");
     setWicket(null);
@@ -432,6 +442,8 @@ export function CricketScorer({
         setWicket(null);
         setPicker(null);
         setFillSlot(null);
+        setBowlerDue(false);
+        setMsg("");
       }
     } catch (e) {
       alert(formatDbError(e));
