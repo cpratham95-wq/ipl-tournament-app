@@ -90,6 +90,15 @@ Then `npm run dev`. Supabase Studio (table editor) is at http://127.0.0.1:54323.
 
 Run once in Supabase SQL Editor: `supabase/migration-cricket-v2.sql`
 
+### Fast scoring (one request per ball)
+
+Each scoring tap (runs, wide, no ball, wicket, retire hurt, undo) is a single Postgres function call
+that updates batter, bowler, innings and the undo log in one transaction and returns the scorecard.
+
+**Before deploying this code**, run once in Supabase SQL Editor:
+`supabase/migrations/20250101000002_cricket_scoring_rpc.sql` (safe to re-run).
+If the app is deployed first, scoring taps fail with "Could not find the function".
+
 ## Deploy (Vercel)
 
 ### One-time

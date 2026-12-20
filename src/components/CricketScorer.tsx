@@ -18,6 +18,7 @@ import {
   scoreWide,
   undoLastCricketEvent,
   type DismissalKind,
+  type MatchScoreState,
 } from "@/lib/cricket-scoring";
 import { getSupabase } from "@/lib/supabase";
 import type {
@@ -145,6 +146,13 @@ export function CricketScorer({
     if (match.status === "completed") setMatchDone(true);
   }, [match.id, match.status]);
 
+  // Scoring RPCs return the updated scorecard, so no refetch is needed.
+  const applyState = useCallback((s: MatchScoreState) => {
+    setInnings(s.innings);
+    setBatting(s.batting);
+    setBowling(s.bowling);
+  }, []);
+
   useEffect(() => {
     refresh();
     const raw = sessionStorage.getItem(LIVE_KEY(match.id));
@@ -156,13 +164,20 @@ export function CricketScorer({
       }
     }
     const supabase = getSupabase();
+    // One ball touches 3 tables; coalesce the resulting change events into one refetch.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onChange = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => refresh(), 300);
+    };
     const ch = supabase
       .channel(`cr-${match.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_innings" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_batting" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_bowling" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_innings" }, onChange)
+      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_batting" }, onChange)
+      .on("postgres_changes", { event: "*", schema: "public", table: "cricket_bowling" }, onChange)
       .subscribe();
     return () => {
+      clearTimeout(timer);
       supabase.removeChannel(ch);
     };
   }, [match.id, refresh]);
@@ -292,10 +307,9 @@ export function CricketScorer({
     setMsg("");
     setBusy(true);
     try {
-      await scoreLegalRuns(getSupabase(), mkCtx(live), r);
+      applyState(await scoreLegalRuns(getSupabase(), mkCtx(live), r));
       const { live: nl, overComplete } = afterLegalRuns(live, r);
       afterOver(nl, overComplete);
-      await refresh();
     } catch (e) {
       alert(formatDbError(e));
     } finally {
@@ -308,12 +322,11 @@ export function CricketScorer({
     setMsg("");
     setBusy(true);
     try {
-      await scoreNoBallRuns(getSupabase(), mkCtx(live), r);
+      applyState(await scoreNoBallRuns(getSupabase(), mkCtx(live), r));
       let nl = { ...live };
       if (r % 2 === 1) nl = swapStriker(nl);
       persistLive(nl);
       setUi("main");
-      await refresh();
     } catch (e) {
       alert(formatDbError(e));
     } finally {
@@ -326,12 +339,13 @@ export function CricketScorer({
     setMsg("");
     setBusy(true);
     try {
-      await scoreWide(getSupabase(), {
-        inningsId: live.inningsId,
-        bowlerId: live.bowler,
-        liveBefore: { ...live },
-      });
-      await refresh();
+      applyState(
+        await scoreWide(getSupabase(), {
+          inningsId: live.inningsId,
+          bowlerId: live.bowler,
+          liveBefore: { ...live },
+        })
+      );
     } catch (e) {
       alert(formatDbError(e));
     } finally {
@@ -354,10 +368,12 @@ export function CricketScorer({
     } else if (kind === "run_out" && w.fielderId) {
       label = `run out (${pname(w.fielderId)})`;
     } else if (kind === "retired_hurt") {
-      await scoreRetireHurt(getSupabase(), {
-        ...mkCtx(live),
-        outId,
-      });
+      applyState(
+        await scoreRetireHurt(getSupabase(), {
+          ...mkCtx(live),
+          outId,
+        })
+      );
       const nl = { ...live, striker: outId === live.striker ? "" : live.striker };
       if (outId === live.striker) {
         persistLive({ ...nl, striker: "" });
@@ -369,11 +385,10 @@ export function CricketScorer({
       setPicker("new_batsman");
       setUi("main");
       setWicket(null);
-      await refresh();
       return;
     }
 
-    await scoreDismissal(getSupabase(), {
+    const state = await scoreDismissal(getSupabase(), {
       ...mkCtx(live),
       outId,
       kind,
@@ -383,6 +398,7 @@ export function CricketScorer({
       creditBowlerWicket: credit,
       dismissalLabel: label,
     });
+    applyState(state);
 
     const { live: nl, overComplete } = afterRunoutRuns(
       live,
@@ -399,17 +415,17 @@ export function CricketScorer({
     setPicker("new_batsman");
     setUi("main");
     setWicket(null);
-    await refresh();
   }
 
   async function onUndo() {
     if (!live) return;
     setBusy(true);
     try {
-      const restored = await undoLastCricketEvent(
+      const { liveBefore: restored, state } = await undoLastCricketEvent(
         getSupabase(),
         live.inningsId
       );
+      applyState(state);
       if (restored) {
         persistLive(normalizeLive(restored));
         setUi("main");
@@ -417,7 +433,6 @@ export function CricketScorer({
         setPicker(null);
         setFillSlot(null);
       }
-      await refresh();
     } catch (e) {
       alert(formatDbError(e));
     } finally {
