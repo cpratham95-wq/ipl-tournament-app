@@ -38,6 +38,29 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## Run fully local (no Supabase account)
+
+Requires Docker and the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started).
+
+```bash
+supabase start          # first run pulls Docker images; applies supabase/migrations/*
+supabase status -o env  # shows API_URL and ANON_KEY
+```
+
+Create `.env.local` with the local values:
+
+```
+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<ANON_KEY from supabase status>
+SCORER_PIN=2025
+```
+
+Then `npm run dev`. Supabase Studio (table editor) is at http://127.0.0.1:54323.
+
+- `supabase db reset` — wipe local data and re-apply migrations.
+- `supabase stop` — stop the containers (data is kept; `--no-backup` discards it).
+- `supabase/migrations/` holds the same SQL as `schema-idempotent.sql` + `migration-cricket-v2.sql`; keep them in sync if you change the schema.
+
 ## Usage flow
 
 1. **Teams** (`/setup`, scorer PIN) — create season, teams, players (paste bulk names supported).
