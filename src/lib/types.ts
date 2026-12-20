@@ -1,3 +1,5 @@
+import type { CricketLiveState } from "./cricket-live";
+
 export type Sport = "cricket" | "football";
 export type MatchStatus = "scheduled" | "live" | "completed";
 
@@ -43,6 +45,9 @@ export type CricketInnings = {
   total_wickets: number;
   total_overs: number;
   extras: number;
+  /** Scorer's live state (batters, bowler, ball in over); null before it's set. */
+  live_state: CricketLiveState | null;
+  completed: boolean;
 };
 
 export type CricketBatting = {

@@ -5,10 +5,9 @@ import {
   afterDismissal,
   afterLegalRuns,
   type CricketLiveState,
-  LIVE_KEY,
   swapStriker,
 } from "@/lib/cricket-live";
-import { formatOvers } from "@/lib/cricket";
+import { formatOvers, oversToBalls } from "@/lib/cricket";
 import { formatDbError } from "@/lib/errors";
 import {
   scoreDismissal,
@@ -43,12 +42,43 @@ type WicketFlow = {
   kind: DismissalKind;
   runsBeforeOut: number;
   legalBall: boolean;
+  noBall?: boolean;
   fielderId?: string;
   outId?: string;
 };
 
-function normalizeLive(raw: CricketLiveState): CricketLiveState {
-  return { ...raw, ballsInOver: raw.ballsInOver ?? 0 };
+type Picker = "striker" | "non_striker" | "bowler" | "fielder" | "out_batsman";
+
+/** The innings being scored: the latest one that hasn't been ended. */
+function currentOf(list: CricketInnings[]): CricketInnings | undefined {
+  return list.find((i) => !i.completed);
+}
+
+/**
+ * Live state comes from the database so any device can resume scoring.
+ * Ball-in-over is always derived from the innings' legal balls.
+ */
+function liveOf(inn: CricketInnings | undefined): CricketLiveState | null {
+  if (!inn) return null;
+  const base: CricketLiveState = inn.live_state ?? {
+    inningsId: inn.id,
+    inningsNumber: inn.innings_number,
+    battingTeamId: inn.batting_team_id,
+    striker: "",
+    nonStriker: "",
+    bowler: "",
+    nextOrder: 0,
+    ballsInOver: 0,
+  };
+  return { ...base, ballsInOver: oversToBalls(inn.total_overs) % 6 };
+}
+
+/** The first empty slot that has to be filled before the next ball. */
+function nextPicker(ls: CricketLiveState): Picker | null {
+  if (!ls.striker) return "striker";
+  if (!ls.nonStriker) return "non_striker";
+  if (!ls.bowler) return "bowler";
+  return null;
 }
 
 export function CricketScorer({
@@ -62,22 +92,18 @@ export function CricketScorer({
   const [innings, setInnings] = useState<CricketInnings[]>([]);
   const [batting, setBatting] = useState<CricketBatting[]>([]);
   const [, setBowling] = useState<CricketBowling[]>([]);
-  const [live, setLive] = useState<CricketLiveState | null>(null);
-  const [setupInnings, setSetupInnings] = useState<1 | 2>(1);
+  const [loaded, setLoaded] = useState(false);
   const [battingTeam, setBattingTeam] = useState(match.team_a_id);
-  const [picker, setPicker] = useState<
-    "striker" | "non_striker" | "bowler" | "new_batsman" | "fielder" | "out_batsman" | null
-  >(null);
+  const [picker, setPicker] = useState<Picker | null>(null);
   const [ui, setUi] = useState<"main" | "noball" | "wicket">("main");
   const [wicket, setWicket] = useState<WicketFlow | null>(null);
   const [busy, setBusy] = useState(false);
   const [matchDone, setMatchDone] = useState(false);
   const [msg, setMsg] = useState("");
-  // Wicket on the last ball: pick the new batter first, then the next bowler.
-  const [bowlerDue, setBowlerDue] = useState(false);
-  const [fillSlot, setFillSlot] = useState<"striker" | "non_striker" | null>(
-    null
-  );
+
+  const current = currentOf(innings);
+  const live = liveOf(current);
+  const setupInnings: 1 | 2 = innings.length === 0 ? 1 : 2;
 
   const allPlayers = [...playersA, ...playersB];
   const pname = (id: string) =>
@@ -99,33 +125,14 @@ export function CricketScorer({
     return Boolean(row?.dismissal);
   };
 
-  async function insertBattingLine(
-    playerId: string,
-    order: number
-  ) {
-    const supabase = getSupabase();
-    if (!live) return;
-    const { data: ex } = await supabase
-      .from("cricket_batting")
-      .select("id")
-      .eq("innings_id", live.inningsId)
-      .eq("player_id", playerId)
-      .maybeSingle();
-    if (!ex) {
-      await supabase.from("cricket_batting").insert({
-        innings_id: live.inningsId,
-        player_id: playerId,
-        batting_order: order,
-      });
-    }
-  }
-
   const fielders = () =>
     live ? squadBatters(bowlersTeamId(live.battingTeamId)) : [];
 
-  const currentInnings = live
-    ? innings.find((i) => i.id === live.inningsId)
-    : undefined;
+  const applyState = useCallback((s: MatchScoreState) => {
+    setInnings(s.innings);
+    setBatting(s.batting);
+    setBowling(s.bowling);
+  }, []);
 
   const refresh = useCallback(async () => {
     const supabase = getSupabase();
@@ -135,36 +142,24 @@ export function CricketScorer({
       .eq("match_id", match.id)
       .order("innings_number");
     const list = (inn ?? []) as CricketInnings[];
-    setInnings(list);
     const ids = list.map((i) => i.id);
+    let b: CricketBatting[] = [];
+    let w: CricketBowling[] = [];
     if (ids.length > 0) {
-      const [b, w] = await Promise.all([
+      const [br, wr] = await Promise.all([
         supabase.from("cricket_batting").select("*").in("innings_id", ids),
         supabase.from("cricket_bowling").select("*").in("innings_id", ids),
       ]);
-      setBatting((b.data ?? []) as CricketBatting[]);
-      setBowling((w.data ?? []) as CricketBowling[]);
+      b = (br.data ?? []) as CricketBatting[];
+      w = (wr.data ?? []) as CricketBowling[];
     }
+    applyState({ innings: list, batting: b, bowling: w });
+    setLoaded(true);
     if (match.status === "completed") setMatchDone(true);
-  }, [match.id, match.status]);
-
-  // Scoring RPCs return the updated scorecard, so no refetch is needed.
-  const applyState = useCallback((s: MatchScoreState) => {
-    setInnings(s.innings);
-    setBatting(s.batting);
-    setBowling(s.bowling);
-  }, []);
+  }, [match.id, match.status, applyState]);
 
   useEffect(() => {
     refresh();
-    const raw = sessionStorage.getItem(LIVE_KEY(match.id));
-    if (raw) {
-      try {
-        setLive(normalizeLive(JSON.parse(raw) as CricketLiveState));
-      } catch {
-        sessionStorage.removeItem(LIVE_KEY(match.id));
-      }
-    }
     const supabase = getSupabase();
     // One ball touches 3 tables; coalesce the resulting change events into one refetch.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -184,26 +179,53 @@ export function CricketScorer({
     };
   }, [match.id, refresh]);
 
+  // Second innings: default the batting side to the team that bowled first.
   useEffect(() => {
-    if (innings.length === 0) setSetupInnings(1);
-    else if (innings.length === 1 && !live) {
-      setSetupInnings(2);
-      const first = innings[0];
+    if (innings.length === 1 && innings[0].completed) {
       setBattingTeam(
-        first.batting_team_id === match.team_a_id
+        innings[0].batting_team_id === match.team_a_id
           ? match.team_b_id
           : match.team_a_id
       );
     }
-  }, [innings, live, match.team_a_id, match.team_b_id]);
+  }, [innings, match.team_a_id, match.team_b_id]);
 
-  function persistLive(state: CricketLiveState | null) {
-    if (state) {
-      sessionStorage.setItem(LIVE_KEY(match.id), JSON.stringify(state));
-    } else {
-      sessionStorage.removeItem(LIVE_KEY(match.id));
+  /** Save the live state on the innings (pickers, swap strike). */
+  async function persistLive(state: CricketLiveState) {
+    setInnings((list) =>
+      list.map((i) => (i.id === state.inningsId ? { ...i, live_state: state } : i))
+    );
+    const { error } = await getSupabase()
+      .from("cricket_innings")
+      .update({ live_state: state })
+      .eq("id", state.inningsId);
+    if (error) alert(formatDbError(error));
+  }
+
+  /** Adds the batter to the scorecard at the next batting position. */
+  async function insertBattingLine(inningsId: string, playerId: string) {
+    const rows = batting.filter((b) => b.innings_id === inningsId);
+    if (rows.some((b) => b.player_id === playerId)) return;
+    const order = rows.reduce((m, b) => Math.max(m, b.batting_order), 0) + 1;
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("cricket_batting")
+      .insert({ innings_id: inningsId, player_id: playerId, batting_order: order })
+      .select()
+      .single();
+    if (error) {
+      // Another device may have added them already.
+      const { data: ex } = await supabase
+        .from("cricket_batting")
+        .select("*")
+        .eq("innings_id", inningsId)
+        .eq("player_id", playerId)
+        .maybeSingle();
+      if (!ex) throw error;
+      setBatting((list) => [...list, ex as CricketBatting]);
+      return;
     }
-    setLive(state);
+    setBatting((list) => [...list, data as CricketBatting]);
   }
 
   function strikerOrder() {
@@ -216,22 +238,28 @@ export function CricketScorer({
     );
   }
 
-  function mkCtx(ls: CricketLiveState) {
+  function mkCtx(ls: CricketLiveState, after: CricketLiveState) {
     return {
       inningsId: ls.inningsId,
       strikerId: ls.striker,
       bowlerId: ls.bowler,
       strikerOrder: strikerOrder(),
       liveBefore: { ...ls },
+      liveAfter: after,
     };
   }
 
-  function afterOver(ls: CricketLiveState, overComplete: boolean) {
+  /** After a ball: open whichever picker is needed next (new batter, then bowler). */
+  function promptNext(after: CricketLiveState, overComplete: boolean) {
+    const p = nextPicker(after);
+    setPicker(p);
     if (overComplete) {
-      setMsg("Over complete — pick next bowler");
-      setPicker("bowler");
+      setMsg(
+        p === "bowler"
+          ? "Over complete — pick next bowler"
+          : "Over complete — pick new batter, then next bowler"
+      );
     }
-    persistLive(ls);
   }
 
   async function createInnings() {
@@ -243,73 +271,65 @@ export function CricketScorer({
         match_id: match.id,
         innings_number: setupInnings,
         batting_team_id: battingTeam,
+        live_state: {
+          inningsId: "",
+          inningsNumber: setupInnings,
+          battingTeamId: battingTeam,
+          striker: "",
+          nonStriker: "",
+          bowler: "",
+          nextOrder: 0,
+          ballsInOver: 0,
+        },
       })
       .select()
       .single();
-    setBusy(false);
     if (error) {
+      setBusy(false);
       alert(error.message);
       return;
     }
-    persistLive({
-      inningsId: data.id,
-      inningsNumber: setupInnings,
-      battingTeamId: battingTeam,
-      striker: "",
-      nonStriker: "",
-      bowler: "",
-      nextOrder: 3,
-      ballsInOver: 0,
-    });
-    setPicker("striker");
+    // live_state needs the new innings id
+    await persistLive({ ...(data.live_state as CricketLiveState), inningsId: data.id });
     await refresh();
+    setBusy(false);
+    setPicker("striker");
   }
 
   async function pickPlayer(id: string) {
     if (!live) return;
     const next = { ...live };
 
-    if (picker === "striker") {
-      next.striker = id;
-      await insertBattingLine(id, 1);
-    } else if (picker === "non_striker") {
-      next.nonStriker = id;
-      await insertBattingLine(id, 2);
-    } else if (picker === "bowler") {
-      next.bowler = id;
-      next.ballsInOver = 0;
-      setMsg("");
-    } else if (picker === "new_batsman") {
-      const slot = fillSlot ?? "striker";
-      if (slot === "striker") next.striker = id;
-      else next.nonStriker = id;
-      await insertBattingLine(id, next.nextOrder);
-      next.nextOrder += 1;
-      setFillSlot(null);
-      if (bowlerDue) {
-        setBowlerDue(false);
-        persistLive(next);
-        setMsg("Over complete — pick next bowler");
-        setPicker("bowler");
-        await refresh();
-        return;
-      }
-    } else if (picker === "fielder" && wicket) {
+    if (picker === "fielder" && wicket) {
       setPicker(null);
       await finishDismissal({ ...wicket, fielderId: id });
       return;
-    } else if (picker === "out_batsman" && wicket) {
-      const w = { ...wicket, outId: id };
-      setWicket(w);
-      if (wicket.kind === "run_out") {
-        setPicker("fielder");
-      }
+    }
+    if (picker === "out_batsman" && wicket) {
+      setWicket({ ...wicket, outId: id });
+      setPicker("fielder");
       return;
     }
 
-    persistLive(next);
-    setPicker(null);
-    await refresh();
+    setBusy(true);
+    try {
+      if (picker === "striker") {
+        next.striker = id;
+        await insertBattingLine(live.inningsId, id);
+      } else if (picker === "non_striker") {
+        next.nonStriker = id;
+        await insertBattingLine(live.inningsId, id);
+      } else if (picker === "bowler") {
+        next.bowler = id;
+        setMsg("");
+      }
+      await persistLive(next);
+      setPicker(nextPicker(next));
+    } catch (e) {
+      alert(formatDbError(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onLegalRuns(r: number) {
@@ -317,9 +337,9 @@ export function CricketScorer({
     setMsg("");
     setBusy(true);
     try {
-      applyState(await scoreLegalRuns(getSupabase(), mkCtx(live), r));
       const { live: nl, overComplete } = afterLegalRuns(live, r);
-      afterOver(nl, overComplete);
+      applyState(await scoreLegalRuns(getSupabase(), mkCtx(live, nl), r));
+      if (overComplete) promptNext(nl, true);
     } catch (e) {
       alert(formatDbError(e));
     } finally {
@@ -332,10 +352,8 @@ export function CricketScorer({
     setMsg("");
     setBusy(true);
     try {
-      applyState(await scoreNoBallRuns(getSupabase(), mkCtx(live), r));
-      let nl = { ...live };
-      if (r % 2 === 1) nl = swapStriker(nl);
-      persistLive(nl);
+      const nl = r % 2 === 1 ? swapStriker(live) : { ...live };
+      applyState(await scoreNoBallRuns(getSupabase(), mkCtx(live, nl), r));
       setUi("main");
     } catch (e) {
       alert(formatDbError(e));
@@ -354,6 +372,7 @@ export function CricketScorer({
           inningsId: live.inningsId,
           bowlerId: live.bowler,
           liveBefore: { ...live },
+          liveAfter: { ...live },
         })
       );
     } catch (e) {
@@ -377,54 +396,49 @@ export function CricketScorer({
       credit = true;
     } else if (kind === "run_out" && w.fielderId) {
       label = `run out (${pname(w.fielderId)})`;
-    } else if (kind === "retired_hurt") {
-      applyState(
-        await scoreRetireHurt(getSupabase(), {
-          ...mkCtx(live),
-          outId,
-        })
-      );
-      const nl = { ...live, striker: outId === live.striker ? "" : live.striker };
-      if (outId === live.striker) {
-        persistLive({ ...nl, striker: "" });
-        setFillSlot("striker");
+    }
+
+    setBusy(true);
+    try {
+      if (kind === "retired_hurt") {
+        const after = {
+          ...live,
+          striker: outId === live.striker ? "" : live.striker,
+          nonStriker: outId === live.nonStriker ? "" : live.nonStriker,
+        };
+        applyState(
+          await scoreRetireHurt(getSupabase(), { ...mkCtx(live, after), outId })
+        );
+        promptNext(after, false);
       } else {
-        persistLive({ ...nl, nonStriker: "" });
-        setFillSlot("non_striker");
+        const { live: afterOut, overComplete } = afterDismissal(
+          live,
+          outId,
+          w.runsBeforeOut,
+          w.legalBall
+        );
+        applyState(
+          await scoreDismissal(getSupabase(), {
+            ...mkCtx(live, afterOut),
+            outId,
+            kind,
+            fielderId: w.fielderId,
+            runsBeforeOut: w.runsBeforeOut,
+            legalBall: w.legalBall,
+            creditBowlerWicket: credit,
+            dismissalLabel: label,
+            noBall: w.noBall,
+          })
+        );
+        promptNext(afterOut, overComplete);
       }
-      setPicker("new_batsman");
       setUi("main");
       setWicket(null);
-      return;
+    } catch (e) {
+      alert(formatDbError(e));
+    } finally {
+      setBusy(false);
     }
-
-    const state = await scoreDismissal(getSupabase(), {
-      ...mkCtx(live),
-      outId,
-      kind,
-      fielderId: w.fielderId,
-      runsBeforeOut: w.runsBeforeOut,
-      legalBall: w.legalBall,
-      creditBowlerWicket: credit,
-      dismissalLabel: label,
-    });
-    applyState(state);
-
-    const { live: afterOut, overComplete, fillSlot: slot } = afterDismissal(
-      live,
-      outId,
-      w.runsBeforeOut,
-      w.legalBall
-    );
-    persistLive(afterOut);
-    if (overComplete) {
-      setBowlerDue(true);
-      setMsg("Over complete — pick new batter, then next bowler");
-    }
-    setFillSlot(slot);
-    setPicker("new_batsman");
-    setUi("main");
-    setWicket(null);
   }
 
   async function onUndo() {
@@ -437,12 +451,9 @@ export function CricketScorer({
       );
       applyState(state);
       if (restored) {
-        persistLive(normalizeLive(restored));
         setUi("main");
         setWicket(null);
         setPicker(null);
-        setFillSlot(null);
-        setBowlerDue(false);
         setMsg("");
       }
     } catch (e) {
@@ -452,42 +463,79 @@ export function CricketScorer({
     }
   }
 
-  async function finishMatch() {
-    const supabase = getSupabase();
-    const { data: allInn } = await supabase
-      .from("cricket_innings")
-      .select("*")
-      .eq("match_id", match.id)
-      .order("innings_number");
-    if (!allInn || allInn.length < 2) return;
-    const [first, second] = allInn;
+  async function finishMatch(list: CricketInnings[]) {
+    const [first, second] = list;
     let winner: string | null = null;
     if (first.total_runs > second.total_runs) winner = first.batting_team_id;
     else if (second.total_runs > first.total_runs)
       winner = second.batting_team_id;
-    await supabase
+    const { error } = await getSupabase()
       .from("matches")
-      .update({
-        status: "completed",
-        winner_team_id: winner,
-      })
+      .update({ status: "completed", winner_team_id: winner })
       .eq("id", match.id);
+    if (error) throw error;
     setMatchDone(true);
   }
 
   async function handleEndInningsClick() {
-    persistLive(null);
-    await refresh();
-    const supabase = getSupabase();
-    const { data: allInn } = await supabase
-      .from("cricket_innings")
-      .select("id")
-      .eq("match_id", match.id);
-    if ((allInn?.length ?? 0) >= 2) await finishMatch();
+    if (!current) return;
+    const n = current.innings_number;
+    const ok = window.confirm(
+      n === 2
+        ? "End innings 2? This completes the match and records the result."
+        : `End innings 1 at ${current.total_runs}/${current.total_wickets}? You can reopen it until innings 2 starts.`
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const supabase = getSupabase();
+      const { error } = await supabase
+        .from("cricket_innings")
+        .update({ completed: true })
+        .eq("id", current.id);
+      if (error) throw error;
+      const list = innings.map((i) =>
+        i.id === current.id ? { ...i, completed: true } : i
+      );
+      setInnings(list);
+      setPicker(null);
+      setUi("main");
+      setMsg("");
+      if (n === 2 && list.length >= 2) await finishMatch(list);
+    } catch (e) {
+      alert(formatDbError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Undo an accidental "End innings 1" (only before innings 2 starts). */
+  async function reopenInnings(inn: CricketInnings) {
+    if (!window.confirm(`Reopen innings ${inn.innings_number} and keep scoring?`)) return;
+    setBusy(true);
+    try {
+      const { error } = await getSupabase()
+        .from("cricket_innings")
+        .update({ completed: false })
+        .eq("id", inn.id);
+      if (error) throw error;
+      await refresh();
+    } catch (e) {
+      alert(formatDbError(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   const needsNewInnings =
-    !live && innings.length < 2 && !matchDone && match.status !== "completed";
+    loaded &&
+    !current &&
+    innings.length < 2 &&
+    !matchDone &&
+    match.status !== "completed";
+
+  const reopenable =
+    needsNewInnings && innings.length === 1 ? innings[0] : undefined;
 
   const readyToScore =
     Boolean(live?.striker && live.nonStriker && live.bowler && !picker && ui === "main");
@@ -507,34 +555,28 @@ export function CricketScorer({
     return remainingBatters().some((p) => p.id !== live.striker);
   };
 
-  const inningsInProgress = Boolean(live && currentInnings);
-
   const pickerList = () => {
     if (!live) return [];
-    if (picker === "bowler" || picker === "fielder")
-      return fielders();
+    if (picker === "fielder") return fielders();
+    if (picker === "bowler") {
+      // No bowler bowls two overs in a row (unless there's nobody else).
+      const all = fielders();
+      const others = all.filter((p) => p.id !== live.prevBowler);
+      return others.length > 0 ? others : all;
+    }
     if (picker === "out_batsman")
       return [live.striker, live.nonStriker]
         .map((id) => squadBatters(live.battingTeamId).find((p) => p.id === id))
         .filter(Boolean) as Player[];
-    const pool = squadBatters(live.battingTeamId).filter(
-      (p) => !isDismissed(p.id)
+    return remainingBatters().filter(
+      (p) => p.id !== live.striker && p.id !== live.nonStriker
     );
-    return pool.filter((p) => {
-      if (picker === "striker") return p.id !== live.nonStriker;
-      if (picker === "non_striker") return p.id !== live.striker;
-      if (picker === "new_batsman") {
-        return p.id !== live.striker && p.id !== live.nonStriker;
-      }
-      return true;
-    });
   };
 
   const pickerTitle = () => {
     if (!picker) return "";
-    if (picker === "new_batsman" && fillSlot) {
-      return `New ${fillSlot === "striker" ? "striker" : "non-striker"}`;
-    }
+    if (picker === "bowler" && live?.prevBowler)
+      return `bowler (not ${pname(live.prevBowler)} — bowled last over)`;
     return picker.replace("_", " ");
   };
 
@@ -546,18 +588,17 @@ export function CricketScorer({
 
   return (
     <div className="flex flex-col gap-4">
-      {currentInnings && (
+      {current && (
         <div className="card text-center">
           <p className="text-xs uppercase text-[var(--muted)]">
-            Innings {currentInnings.innings_number}
+            Innings {current.innings_number}
           </p>
           <p className="text-4xl font-bold tabular-nums">
-            {currentInnings.total_runs}/{currentInnings.total_wickets}
+            {current.total_runs}/{current.total_wickets}
           </p>
           <p className="text-sm text-[var(--muted)]">
-            {formatOvers(currentInnings.total_overs)} ov · ball{" "}
-            {(live?.ballsInOver ?? 0) + 1}/6 · extras{" "}
-            {currentInnings.extras}
+            {formatOvers(current.total_overs)} ov · ball{" "}
+            {(live?.ballsInOver ?? 0) + 1}/6 · extras {current.extras}
           </p>
         </div>
       )}
@@ -591,56 +632,64 @@ export function CricketScorer({
           >
             Open innings
           </button>
+          {reopenable && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => reopenInnings(reopenable)}
+              className="text-sm text-[var(--muted)] underline"
+            >
+              Ended innings 1 by mistake? Reopen it
+            </button>
+          )}
         </div>
       )}
 
-      {live &&
-        (!live.striker || !live.nonStriker || !live.bowler) &&
-        !picker && (
-          <div className="flex flex-col gap-2">
-            {!live.striker &&
-              (canPickStriker() ? (
-                <button
-                  type="button"
-                  onClick={() => setPicker("striker")}
-                  className="tap-target bg-[var(--surface-2)]"
-                >
-                  Pick striker
-                </button>
-              ) : (
-                !live.nonStriker && (
-                  <p className="text-center text-sm text-amber-300">
-                    All batters out — end innings below.
-                  </p>
-                )
-              ))}
-            {!live.nonStriker &&
-              (canPickNonStriker() ? (
-                <button
-                  type="button"
-                  onClick={() => setPicker("non_striker")}
-                  className="tap-target bg-[var(--surface-2)]"
-                >
-                  Pick non-striker
-                </button>
-              ) : (
-                live.striker && (
-                  <p className="text-center text-sm text-amber-300">
-                    All batters out — end innings below.
-                  </p>
-                )
-              ))}
-            {!live.bowler && (
+      {live && !readyToScore && !picker && ui === "main" && (
+        <div className="flex flex-col gap-2">
+          {!live.striker &&
+            (canPickStriker() ? (
               <button
                 type="button"
-                onClick={() => setPicker("bowler")}
+                onClick={() => setPicker("striker")}
                 className="tap-target bg-[var(--surface-2)]"
               >
-                Pick bowler
+                Pick striker
               </button>
-            )}
-          </div>
-        )}
+            ) : (
+              !live.nonStriker && (
+                <p className="text-center text-sm text-amber-300">
+                  All batters out — end innings below.
+                </p>
+              )
+            ))}
+          {!live.nonStriker &&
+            (canPickNonStriker() ? (
+              <button
+                type="button"
+                onClick={() => setPicker("non_striker")}
+                className="tap-target bg-[var(--surface-2)]"
+              >
+                Pick non-striker
+              </button>
+            ) : (
+              live.striker && (
+                <p className="text-center text-sm text-amber-300">
+                  All batters out — end innings below.
+                </p>
+              )
+            ))}
+          {!live.bowler && (
+            <button
+              type="button"
+              onClick={() => setPicker("bowler")}
+              className="tap-target bg-[var(--surface-2)]"
+            >
+              Pick bowler
+            </button>
+          )}
+        </div>
+      )}
 
       {picker && (
         <div>
@@ -657,6 +706,7 @@ export function CricketScorer({
                 <button
                   key={p.id}
                   type="button"
+                  disabled={busy}
                   onClick={() => pickPlayer(p.id)}
                   className="tap-target bg-[var(--surface-2)] text-sm"
                 >
@@ -670,7 +720,10 @@ export function CricketScorer({
             className="mt-2 text-sm text-[var(--muted)]"
             onClick={() => {
               setPicker(null);
-              setFillSlot(null);
+              if (picker === "fielder" || picker === "out_batsman") {
+                setWicket(null);
+                setUi("main");
+              }
             }}
           >
             Cancel
@@ -735,6 +788,7 @@ export function CricketScorer({
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={() => persistLive(swapStriker(live))}
               className="tap-target bg-[var(--surface-2)]"
             >
@@ -753,7 +807,7 @@ export function CricketScorer({
         </>
       )}
 
-      {ui === "noball" && live && (
+      {ui === "noball" && live && !picker && (
         <div className="card flex flex-col gap-2">
           <p className="font-medium">No ball — runs off the bat (+1 penalty)</p>
           <div className="grid grid-cols-4 gap-2">
@@ -761,6 +815,7 @@ export function CricketScorer({
               <button
                 key={n}
                 type="button"
+                disabled={busy}
                 onClick={() => onNoBallRuns(n)}
                 className="tap-target bg-[var(--surface-2)]"
               >
@@ -768,20 +823,30 @@ export function CricketScorer({
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setWicket({
-                kind: "run_out",
-                runsBeforeOut: 0,
-                legalBall: false,
-              });
-              setPicker("out_batsman");
-            }}
-            className="tap-target bg-red-600/70"
-          >
-            Run out (no ball)
-          </button>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            Run out on the no ball (+1 penalty)
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            {[0, 1, 2, 3].map((r) => (
+              <button
+                key={r}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setWicket({
+                    kind: "run_out",
+                    runsBeforeOut: r,
+                    legalBall: false,
+                    noBall: true,
+                  });
+                  setPicker("out_batsman");
+                }}
+                className="tap-target bg-red-600/70 text-sm"
+              >
+                Run out after {r} run{r !== 1 ? "s" : ""}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={() => setUi("main")}
@@ -797,23 +862,24 @@ export function CricketScorer({
           <p className="font-medium">How out?</p>
           <button
             type="button"
+            disabled={busy}
             className="tap-target bg-[var(--surface-2)]"
-            onClick={async () => {
-              await finishDismissal({
+            onClick={() =>
+              finishDismissal({
                 kind: "bowled",
                 runsBeforeOut: 0,
                 legalBall: true,
                 outId: live.striker,
-              });
-            }}
+              })
+            }
           >
             Bowled
           </button>
           <button
             type="button"
+            disabled={busy}
             className="tap-target bg-[var(--surface-2)]"
             onClick={() => {
-              setUi("main");
               setWicket({
                 kind: "caught",
                 runsBeforeOut: 0,
@@ -825,17 +891,11 @@ export function CricketScorer({
           >
             Caught — pick fielder
           </button>
-          <button
-            type="button"
-            className="tap-target bg-[var(--surface-2)]"
-            onClick={() => setWicket({ kind: "run_out", runsBeforeOut: 0, legalBall: true, outId: undefined })}
-          >
-            Run out (pick runs first)
-          </button>
           {[0, 1, 2, 3].map((r) => (
             <button
               key={r}
               type="button"
+              disabled={busy}
               className="tap-target text-sm bg-[var(--surface-2)]"
               onClick={() => {
                 setWicket({
@@ -851,15 +911,16 @@ export function CricketScorer({
           ))}
           <button
             type="button"
+            disabled={busy}
             className="tap-target border border-white/20"
-            onClick={async () => {
-              await finishDismissal({
+            onClick={() =>
+              finishDismissal({
                 kind: "retired_hurt",
                 runsBeforeOut: 0,
                 legalBall: false,
                 outId: live.striker,
-              });
-            }}
+              })
+            }
           >
             Retire hurt (striker)
           </button>
@@ -873,26 +934,27 @@ export function CricketScorer({
         </div>
       )}
 
-      {inningsInProgress && (
+      {current && (
         <button
           type="button"
           disabled={busy}
           onClick={handleEndInningsClick}
           className="tap-target border border-amber-400/50 bg-amber-500/10"
         >
-          End innings
+          End innings {current.innings_number}
           {!live?.striker || !live?.nonStriker
             ? " (all out or incomplete lineup)"
             : ""}
         </button>
       )}
 
-      {currentInnings && (
+      {current && (
         <details className="card text-sm">
           <summary className="cursor-pointer font-medium">Scorecard</summary>
           <ul className="mt-2 space-y-1">
             {batting
-              .filter((b) => b.innings_id === currentInnings.id)
+              .filter((b) => b.innings_id === current.id)
+              .sort((a, b) => a.batting_order - b.batting_order)
               .map((b) => (
                 <li key={b.id} className="flex justify-between">
                   <span>

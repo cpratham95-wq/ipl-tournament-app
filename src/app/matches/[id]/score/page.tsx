@@ -9,7 +9,30 @@ import { ScorerPinGate } from "@/components/ScorerPinGate";
 import { SquadSetup } from "@/components/SquadSetup";
 import { loadSquadPlayerIds } from "@/lib/match-squad";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { formatDbError } from "@/lib/errors";
 import type { Match, Player, Team } from "@/lib/types";
+
+/** Undo "End innings 2": back to live, result cleared, innings 2 open again. */
+async function reopenLastInnings(matchId: string) {
+  if (!window.confirm("Reopen innings 2? The result will be cleared until it ends again.")) return;
+  const supabase = getSupabase();
+  const { data: last } = await supabase
+    .from("cricket_innings")
+    .select("id")
+    .eq("match_id", matchId)
+    .order("innings_number", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const r1 = last
+    ? await supabase.from("cricket_innings").update({ completed: false }).eq("id", last.id)
+    : { error: null };
+  const r2 = await supabase
+    .from("matches")
+    .update({ status: "live", winner_team_id: null })
+    .eq("id", matchId);
+  const err = r1.error ?? r2.error;
+  if (err) alert(formatDbError(err));
+}
 
 export default function ScoreMatchPage() {
   return (
@@ -139,9 +162,18 @@ function ScoreContent() {
       )}
 
       {match.status === "completed" && (
-        <p className="card mt-6 text-center text-[var(--muted)]">
-          Match finished.
-        </p>
+        <div className="card mt-6 flex flex-col gap-2 text-center">
+          <p className="text-[var(--muted)]">Match finished.</p>
+          {match.sport === "cricket" && (
+            <button
+              type="button"
+              onClick={() => reopenLastInnings(match.id).then(load)}
+              className="text-sm text-[var(--muted)] underline"
+            >
+              Ended the match by mistake? Reopen innings 2
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

@@ -8,9 +8,19 @@ export type CricketLiveState = {
   nextOrder: number;
   /** Legal balls bowled in the current over (0–5; becomes 6 then resets) */
   ballsInOver: number;
+  /** Bowler of the over just finished: can't bowl the next one. */
+  prevBowler?: string;
 };
 
-export const LIVE_KEY = (matchId: string) => `cricket_live_${matchId}`;
+/** Over finished: batters change ends, bowler must be replaced. */
+function endOver(live: CricketLiveState): CricketLiveState {
+  return {
+    ...swapStriker(live),
+    ballsInOver: 0,
+    prevBowler: live.bowler,
+    bowler: "",
+  };
+}
 
 export function swapStriker(live: CricketLiveState): CricketLiveState {
   return {
@@ -31,8 +41,7 @@ export function afterLegalRuns(
   let overComplete = false;
   if (next.ballsInOver >= 6) {
     overComplete = true;
-    next.ballsInOver = 0;
-    next = swapStriker(next);
+    next = endOver(next);
   }
   return { live: next, overComplete };
 }
@@ -49,8 +58,7 @@ export function afterRunoutRuns(
     next.ballsInOver += 1;
     if (next.ballsInOver >= 6) {
       overComplete = true;
-      next.ballsInOver = 0;
-      next = swapStriker(next);
+      next = endOver(next);
     }
   }
   return { live: next, overComplete };

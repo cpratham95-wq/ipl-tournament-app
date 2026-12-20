@@ -25,6 +25,8 @@ type ScoreCtx = {
   bowlerId: string;
   strikerOrder: number;
   liveBefore: CricketLiveState;
+  /** State to save on the innings once this ball is recorded. */
+  liveAfter: CricketLiveState;
 };
 
 async function call<T>(
@@ -49,12 +51,15 @@ export function scoreLegalRuns(
     p_bowler_id: ctx.bowlerId,
     p_runs: runs,
     p_live_before: ctx.liveBefore,
+    p_live_after: ctx.liveAfter,
   });
 }
 
 export function scoreWide(
   supabase: SupabaseClient,
-  ctx: Pick<ScoreCtx, "inningsId" | "liveBefore"> & { bowlerId: string },
+  ctx: Pick<ScoreCtx, "inningsId" | "liveBefore" | "liveAfter"> & {
+    bowlerId: string;
+  },
   wideRuns = 1
 ) {
   return call<MatchScoreState>(supabase, "cricket_score_wide", {
@@ -62,6 +67,7 @@ export function scoreWide(
     p_bowler_id: ctx.bowlerId,
     p_wide_runs: wideRuns,
     p_live_before: ctx.liveBefore,
+    p_live_after: ctx.liveAfter,
   });
 }
 
@@ -77,6 +83,7 @@ export function scoreNoBallRuns(
     p_bowler_id: ctx.bowlerId,
     p_bat_runs: batRuns,
     p_live_before: ctx.liveBefore,
+    p_live_after: ctx.liveAfter,
   });
 }
 
@@ -90,6 +97,8 @@ export function scoreDismissal(
     legalBall: boolean;
     creditBowlerWicket: boolean;
     dismissalLabel: string;
+    /** Run out off a no ball: adds the 1-run no-ball penalty. */
+    noBall?: boolean;
   }
 ) {
   return call<MatchScoreState>(supabase, "cricket_score_dismissal", {
@@ -105,6 +114,8 @@ export function scoreDismissal(
     p_credit_bowler: ctx.creditBowlerWicket,
     p_dismissal_label: ctx.dismissalLabel,
     p_live_before: ctx.liveBefore,
+    p_live_after: ctx.liveAfter,
+    p_no_ball: ctx.noBall ?? false,
   });
 }
 
@@ -117,6 +128,7 @@ export function scoreRetireHurt(
     p_out_id: ctx.outId,
     p_striker_order: ctx.strikerOrder,
     p_live_before: ctx.liveBefore,
+    p_live_after: ctx.liveAfter,
   });
 }
 
