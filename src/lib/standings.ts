@@ -1,3 +1,4 @@
+import { netRunRates, type NrrInnings } from "./cricket-rules";
 import type { FootballGoal, Match, Team } from "./types";
 
 export function footballStandings(
@@ -76,34 +77,47 @@ export function footballStandings(
     .sort((a, b) => b.points - a.points || b.goals_for - a.goals_for - (a.goals_for - a.goals_against));
 }
 
-export function cricketStandings(
-  teams: Team[],
-  matches: Match[]
-): {
+export type CricketStandingRow = {
   team_id: string;
   team_name: string;
   played: number;
   won: number;
   lost: number;
+  tied: number;
   points: number;
-}[] {
+  /** Net run rate; null until the team has a completed match. */
+  nrr: number | null;
+};
+
+/**
+ * Win 2, tie (shared points, or a tied super over) 1 each, loss 0.
+ * Ranked by points, then net run rate, then wins.
+ */
+export function cricketStandings(
+  teams: Team[],
+  matches: Match[],
+  innings: NrrInnings[] = [],
+  squadSize: (matchId: string, teamId: string) => number = () => 11
+): CricketStandingRow[] {
   const byId = Object.fromEntries(teams.map((t) => [t.id, t.name]));
-  const stats = new Map<
-    string,
-    { played: number; won: number; lost: number; points: number }
-  >();
+  const stats = new Map<string, { played: number; won: number; lost: number; tied: number; points: number }>();
   for (const t of teams) {
-    stats.set(t.id, { played: 0, won: 0, lost: 0, points: 0 });
+    stats.set(t.id, { played: 0, won: 0, lost: 0, tied: 0, points: 0 });
   }
 
-  for (const m of matches.filter(
-    (x) => x.sport === "cricket" && x.status === "completed" && x.winner_team_id
-  )) {
-    const sa = stats.get(m.team_a_id)!;
-    const sb = stats.get(m.team_b_id)!;
+  const done = matches.filter((x) => x.sport === "cricket" && x.status === "completed");
+  for (const m of done) {
+    const sa = stats.get(m.team_a_id);
+    const sb = stats.get(m.team_b_id);
+    if (!sa || !sb) continue;
     sa.played++;
     sb.played++;
-    if (m.winner_team_id === m.team_a_id) {
+    if (!m.winner_team_id) {
+      sa.tied++;
+      sb.tied++;
+      sa.points += 1;
+      sb.points += 1;
+    } else if (m.winner_team_id === m.team_a_id) {
       sa.won++;
       sa.points += 2;
       sb.lost++;
@@ -114,14 +128,17 @@ export function cricketStandings(
     }
   }
 
+  const nrr = netRunRates(done, innings, squadSize);
+
   return [...stats.entries()]
     .map(([team_id, s]) => ({
       team_id,
       team_name: byId[team_id] ?? "Team",
-      played: s.played,
-      won: s.won,
-      lost: s.lost,
-      points: s.points,
+      ...s,
+      nrr: nrr.get(team_id) ?? null,
     }))
-    .sort((a, b) => b.points - a.points || b.won - a.won);
+    .sort(
+      (a, b) =>
+        b.points - a.points || (b.nrr ?? 0) - (a.nrr ?? 0) || b.won - a.won
+    );
 }
